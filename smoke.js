@@ -202,4 +202,15 @@ patchEditor.setText('');
 if (!await menu('close')) throw new Error('Missing Close Tab menu item');
 await wait(() => document.querySelector('.tab.active button')?.textContent === 'Copied.py');
 if (!await window.flushNotes()) throw new Error('Flush on quit');
+
+// Files changed outside the app: a clean tab reloads, and new files appear in the sidebar.
+const firstLine = () => document.querySelector('#editor .cm-line')?.textContent;
+if (firstLine() !== "print('updated')") throw new Error('Unexpected Copied.py text: ' + firstLine());
+await bridge.postMessage({ action: 'save', path: 'Copied.py', expected: "print('updated')\r\n", text: "print('outside')\r\n" });
+await wait(() => firstLine() === "print('outside')" && document.querySelector('#status').textContent.includes('Updated from disk'));
+await bridge.postMessage({ action: 'save', path: 'Copied.py', expected: "print('outside')\r\n", text: "print('updated')\r\n" });
+await wait(() => firstLine() === "print('updated')");
+await bridge.postMessage({ action: 'saveNew', name: 'Outside.md', text: '# Outside' });
+await wait(() => document.querySelector('[data-path="Outside 5.md"]'));
+if (!await window.flushNotes()) throw new Error('Flush after disk changes');
 return true;

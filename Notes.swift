@@ -49,7 +49,10 @@ final class NotebookStore {
     private let files = FileManager.default
     private let defaults = UserDefaults.standard
     private let key = "NotebookFolder"
-    private(set) var root: URL?
+    private(set) var root: URL? {
+        didSet { if root != oldValue { onRootChange?(root) } }
+    }
+    var onRootChange: ((URL?) -> Void)?
     private var openedFiles: [String: URL] = [:]
     private static let textExtensions: Set<String> = [
         "md", "markdown", "txt", "text", "log", "csv", "tsv", "json", "jsonl", "yaml", "yml",
@@ -232,6 +235,54 @@ final class NotebookStore {
     }
 }
 
+/// Watches a folder tree with FSEvents and calls `onChange` on the main queue,
+/// at most a few times per second, whenever anything inside it changes.
+final class FolderWatcher {
+    private var stream: FSEventStreamRef?
+    private var path: String?
+    private let onChange: () -> Void
+
+    init(onChange: @escaping () -> Void) { self.onChange = onChange }
+
+    func watch(_ folder: URL?) {
+        guard folder?.path != path else { return }
+        stop()
+        guard let folder else { return }
+        var context = FSEventStreamContext(
+            version: 0, info: Unmanaged.passUnretained(self).toOpaque(), retain: nil, release: nil, copyDescription: nil
+        )
+        let callback: FSEventStreamCallback = { _, info, _, _, _, _ in
+            guard let info else { return }
+            Unmanaged<FolderWatcher>.fromOpaque(info).takeUnretainedValue().onChange()
+        }
+        guard let stream = FSEventStreamCreate(
+            nil, callback, &context, [folder.path] as CFArray,
+            FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.25,
+            FSEventStreamCreateFlags(kFSEventStreamCreateFlagNoDefer | kFSEventStreamCreateFlagWatchRoot)
+        ) else { return }
+        FSEventStreamSetDispatchQueue(stream, .main)
+        guard FSEventStreamStart(stream) else {
+            FSEventStreamInvalidate(stream)
+            FSEventStreamRelease(stream)
+            return
+        }
+        self.stream = stream
+        path = folder.path
+    }
+
+    func stop() {
+        if let stream {
+            FSEventStreamStop(stream)
+            FSEventStreamInvalidate(stream)
+            FSEventStreamRelease(stream)
+        }
+        stream = nil
+        path = nil
+    }
+
+    deinit { stop() }
+}
+
 /// Lets a newer search request cancel an older one that is still running.
 final class SearchGeneration: @unchecked Sendable {
     private let lock = NSLock()
@@ -289,6 +340,9 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
     private var ready = false
     private var quitting = false
     private var discardOnQuit = false
+    private lazy var watcher = FolderWatcher { [weak self] in
+        MainActor.assumeIsolated { self?.notifyDiskChanged() }
+    }
     private let searchGeneration = SearchGeneration()
     private let searchQueue = DispatchQueue(label: "WENotes.search", qos: .userInitiated)
 
@@ -310,6 +364,10 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
             } catch { finishSmoke(error.localizedDescription) }
         }
         store = NotebookStore(restoreLastNotebook: !smokeTest)
+        store.onRootChange = { [weak self] folder in
+            MainActor.assumeIsolated { self?.watcher.watch(folder) }
+        }
+        watcher.watch(store.root)
         configureMenu()
         let config = WKWebViewConfiguration()
         if smokeTest {
@@ -462,6 +520,16 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
 
     @objc private func openGuide() {
         NSWorkspace.shared.open(URL(string: "https://github.com/Jeffreythaw/personal-notes#readme")!)
+    }
+
+    /// Asks the editor to compare open tabs and the file list with what is on disk.
+    private func notifyDiskChanged() {
+        guard ready else { return }
+        web.evaluateJavaScript("window.diskChanged?.()", completionHandler: nil)
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        notifyDiskChanged()
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -664,7 +732,8 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
             case 1: reply(NSNull(), nil); return
             case 2: filename = "First note.md"
             case 3: filename = "Work/New note.md"
-            default: filename = "Copied.py"
+            case 4: filename = "Copied.py"
+            default: filename = "Outside \(smokeSaveRequests).md"
             }
             do { reply(try store.saveNew(smokeFolder.appendingPathComponent("Notebook").appendingPathComponent(filename), text: text, format: format, remember: false), nil) }
             catch { reply(nil, error.localizedDescription) }
@@ -723,7 +792,7 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
             FileHandle.standardError.write(Data("Smoke test failed: \(error)\n".utf8))
             exit(1)
         }
-        print("Smoke test passed: minimap navigation, pinned tab bar, contact and syntax colors, paragraph wrap, case conversion, export encoding, native menus, file opening, encodings, Save As, compact layout, sidebar and preview toggles, write before saving, cancel first save, multi-cursor, Burmese text, preview, shortcuts, autosave, folder notes, search, and conflict protection")
+        print("Smoke test passed: minimap navigation, pinned tab bar, contact and syntax colors, paragraph wrap, case conversion, export encoding, native menus, file opening, encodings, Save As, compact layout, sidebar and preview toggles, write before saving, cancel first save, multi-cursor, Burmese text, preview, shortcuts, autosave, folder notes, search, disk watching, and conflict protection")
         exit(0)
     }
 }

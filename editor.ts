@@ -23,6 +23,10 @@ type Note = {
   savedEditorText: string;
   timer?: number;
   saving?: Promise<void>;
+  /** Disk text already reported as conflicting with unsaved edits. */
+  diskConflict?: string;
+  /** True once the file was reported as moved or deleted on disk. */
+  missing?: boolean;
 };
 type Choice = { label: string; hint?: string; run: () => void };
 type PickerMode = "files" | "commands" | "contents" | "reload";
@@ -31,6 +35,7 @@ declare global {
   interface Window {
     webkit: { messageHandlers: { notes: { postMessage(body: object): Promise<unknown> } } };
     flushNotes: () => Promise<boolean>;
+    diskChanged: () => void;
     runMenuCommand: (command: string) => void;
     testDiagnostics?: string[];
     smokeEditor?: { moveToLine: (line: number) => void; setText: (text: string) => void; selectAll: () => void };
@@ -269,6 +274,8 @@ async function save(note: Note, encoding?: TextEncoding): Promise<void> {
   note.saving = job.then(() => {
     note.saved = text;
     note.savedEditorText = text;
+    note.diskConflict = undefined;
+    note.missing = false;
   });
   try {
     await note.saving;
@@ -592,6 +599,8 @@ async function reloadNote() {
     note.state = createState(text);
     note.saved = text;
     note.savedEditorText = note.state.sliceDoc();
+    note.diskConflict = undefined;
+    note.missing = false;
     picker.close();
     showNote(note);
     configureSyntax(note);
@@ -617,6 +626,85 @@ async function refreshNotebook() {
     problem(error);
   }
 }
+
+/** Replaces a tab that has no unsaved edits with the text now on disk, keeping the cursor and scroll position. */
+function replaceFromDisk(note: Note, text: string) {
+  const head = note.state.selection.main.head;
+  const scroll = note === active ? view.scrollDOM.scrollTop : 0;
+  const fresh = createState(text);
+  note.state = fresh.update({ selection: { anchor: Math.min(head, fresh.doc.length) } }).state;
+  note.saved = text;
+  note.savedEditorText = note.state.sliceDoc();
+  note.diskConflict = undefined;
+  if (note === active) {
+    view.setState(note.state);
+    view.scrollDOM.scrollTop = scroll;
+    updatePreview();
+    updateMinimap();
+    showPosition();
+  }
+  configureSyntax(note);
+}
+
+/** Brings the sidebar and open tabs up to date after files change outside the app. */
+async function checkDisk() {
+  if (switching) {
+    window.setTimeout(() => window.diskChanged(), 400);
+    return;
+  }
+  if (notebook) {
+    const listed = await native<Notebook | null>("list").catch(() => null);
+    if (listed && (listed.name !== notebook.name || listed.files.join("\n") !== notebook.files.join("\n"))) {
+      notebook = listed;
+      renderNotebook();
+    }
+  }
+  const updated: string[] = [];
+  const warnings: string[] = [];
+  for (const note of Array.from(tabs.values())) {
+    const path = note.path;
+    if (path === null || note.saving) continue;
+    let text: string;
+    try {
+      text = await native<string>("read", { path });
+    } catch {
+      if (tabs.has(note.id) && note.path === path && !note.missing) {
+        note.missing = true;
+        warnings.push(`${note.label} was moved or deleted on disk. Use Save As to keep it.`);
+      }
+      continue;
+    }
+    // The tab may have changed while the file was being read.
+    if (!tabs.has(note.id) || note.path !== path || note.saving) continue;
+    note.missing = false;
+    if (text === note.saved) continue;
+    if (noteText(note) === note.savedEditorText) {
+      replaceFromDisk(note, text);
+      updated.push(note.label);
+    } else if (note.diskConflict !== text) {
+      note.diskConflict = text;
+      warnings.push(`${note.label} changed on disk. Your edits are kept here: use Save As to keep both, or Reload from Disk.`);
+    }
+  }
+  if (warnings.length) report(warnings.join(" · "), true);
+  else if (updated.length) report(`Updated from disk: ${updated.join(", ")}`);
+}
+
+let diskCheck: Promise<void> | undefined;
+let diskCheckAgain = false;
+
+window.diskChanged = () => {
+  if (diskCheck) {
+    diskCheckAgain = true;
+    return;
+  }
+  diskCheck = (async () => {
+    do {
+      diskCheckAgain = false;
+      await checkDisk().catch(problem);
+    } while (diskCheckAgain);
+  })().finally(() => { diskCheck = undefined; });
+};
 
 let mode: PickerMode = "files";
 let choices: Choice[] = [];
