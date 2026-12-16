@@ -7,6 +7,7 @@ import { Compartment, EditorState, Prec } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import { languages } from "@codemirror/language-data";
 import MarkdownIt from "markdown-it";
+import { Minimap } from "./minimap";
 import { contactHighlights, convertCase, highlightStyle, titleCase, wrapParagraph } from "./editor-tools";
 
 type TextEncoding = "utf8" | "utf8-bom" | "utf16-le" | "utf16-be";
@@ -76,6 +77,7 @@ let notebook: Notebook | null = null;
 const tabs = new Map<string, Note>();
 let active: Note | undefined;
 let previewVisible = false;
+let minimapVisible = false;
 let wrapLines = true;
 const syntax = new Compartment();
 const wrapping = new Compartment();
@@ -86,6 +88,7 @@ const collapsedFolders = new Set<string>();
 let previewTimer: number | undefined;
 
 const view = new EditorView({ parent: element("editor") });
+const minimap = new Minimap(element("minimap"), element<HTMLCanvasElement>("minimap-canvas"), element("minimap-viewport"), view);
 if (window.testDiagnostics) {
   window.smokeEditor = {
     moveToLine(line) {
@@ -142,6 +145,7 @@ function createState(text: string) {
         if (!active) return;
         active.state = update.state;
         showPosition();
+        if (update.docChanged || update.geometryChanged || update.viewportChanged) minimap.refresh();
         if (!update.docChanged) return;
         schedulePreview();
         scheduleSave(active);
@@ -186,6 +190,18 @@ function updatePreview() {
   previewButton.disabled = !supportsPreview();
   previewButton.setAttribute("aria-pressed", String(visible));
   schedulePreview(true);
+}
+
+function updateMinimap() {
+  const visible = minimapVisible && active !== undefined;
+  panes.classList.toggle("with-minimap", visible);
+  minimap.setVisible(visible);
+}
+
+function toggleMinimap() {
+  minimapVisible = !minimapVisible;
+  updateMinimap();
+  void native<void>("minimapState", { visible: minimapVisible }).catch(problem);
 }
 
 function toggleWrap() {
@@ -357,6 +373,7 @@ function showNote(note?: Note) {
     ? isMarkdown(note.path) ? "Markdown" : languageFor(note.path)?.name ?? "Plain Text"
     : "";
   updatePreview();
+  updateMinimap();
   showPosition();
   renderTabs();
   for (const button of fileNav.querySelectorAll<HTMLButtonElement>(".note")) {
@@ -616,6 +633,7 @@ const commands: Choice[] = [
   { label: "Find and Replace in Note", hint: "⌘F", run: () => { if (active) openSearchPanel(view); } },
   { label: "Go to Line", hint: "⌘G", run: () => { if (active) gotoLine(view); } },
   { label: "Toggle Notebook Sidebar", hint: "⌘\\", run: toggleSidebar },
+  { label: "Toggle Minimap", run: toggleMinimap },
   { label: "Toggle Preview", hint: "⌘⇧V", run: togglePreview },
   { label: "Save Note", hint: "⌘S", run: () => { void saveActiveNote(); } },
   { label: "Save As", hint: "⌘⇧S", run: () => { void saveActiveNote(true); } },
@@ -820,6 +838,7 @@ const menuCommands: Record<string, () => void> = {
   reload: () => { if (active?.path) showPicker("reload"); },
   sidebar: toggleSidebar,
   preview: togglePreview,
+  minimap: toggleMinimap,
   wrap: toggleWrap,
   wrapParagraph: () => { if (active) wrapCurrentParagraph(); },
   uppercase: () => { if (active) changeCase(text => text.toUpperCase()); },

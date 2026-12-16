@@ -258,6 +258,7 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
     private var smokeSaveRequests = 0
     private var smokeOpenRequests = 0
     private var store: NotebookStore!
+    private var minimapMenuItem: NSMenuItem?
     private var ready = false
     private var quitting = false
 
@@ -390,6 +391,8 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
         let viewMenu = menu("View")
         command(viewMenu, "Toggle Notebook Sidebar", "sidebar", "\\")
         command(viewMenu, "Toggle Markdown Preview", "preview", "v", modifiers: [.command, .shift])
+        command(viewMenu, "Show Minimap", "minimap")
+        minimapMenuItem = viewMenu.items.last
         command(viewMenu, "Toggle Word Wrap", "wrap")
         viewMenu.addItem(.separator())
         viewMenu.addItem(withTitle: "Toggle Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
@@ -481,6 +484,10 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
             openFiles(reply)
             return
         }
+        if smokeTest, action == "testMinimapMenuTitle" {
+            reply(minimapMenuItem?.title, nil)
+            return
+        }
         if smokeTest, action == "testMenu", let name = body["name"] as? String {
             func find(in menu: NSMenu) -> NSMenuItem? {
                 for item in menu.items {
@@ -549,6 +556,10 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
                 if action == "startup" { ready = true }
                 if let list = try store.list() { reply(list, nil) }
                 else { reply(NSNull(), nil) }
+            case "minimapState":
+                guard let visible = body["visible"] as? Bool else { throw NoteError("Missing minimap visibility.") }
+                minimapMenuItem?.title = visible ? "Hide Minimap" : "Show Minimap"
+                reply(NSNull(), nil)
             case "read":
                 reply(try store.read(string("path")), nil)
             case "save":
@@ -656,7 +667,7 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
             FileHandle.standardError.write(Data("Smoke test failed: \(error)\n".utf8))
             exit(1)
         }
-        print("Smoke test passed: pinned tab bar, contact and syntax colors, paragraph wrap, case conversion, export encoding, native menus, file opening, encodings, Save As, compact layout, sidebar and preview toggles, write before saving, cancel first save, multi-cursor, Burmese text, preview, shortcuts, autosave, folder notes, search, and conflict protection")
+        print("Smoke test passed: minimap navigation, pinned tab bar, contact and syntax colors, paragraph wrap, case conversion, export encoding, native menus, file opening, encodings, Save As, compact layout, sidebar and preview toggles, write before saving, cancel first save, multi-cursor, Burmese text, preview, shortcuts, autosave, folder notes, search, and conflict protection")
         exit(0)
     }
 }

@@ -136,6 +136,44 @@ if (window.scrollY !== 0 || document.scrollingElement.scrollHeight > document.sc
   throw new Error('Long editor content moved the app chrome');
 }
 
+const minimap = document.querySelector('#minimap');
+const minimapViewport = document.querySelector('#minimap-viewport');
+const minimapCanvas = document.querySelector('#minimap-canvas');
+const minimapMenuTitle = () => bridge.postMessage({ action: 'testMinimapMenuTitle' });
+if (!minimap.hidden || await minimapMenuTitle() !== 'Show Minimap') throw new Error('Minimap must start hidden');
+if (!await menu('minimap')) throw new Error('Missing minimap in the native View menu');
+await wait(() => !minimap.hidden && minimap.getAttribute('aria-valuemax') === '230' && parseFloat(minimapViewport.style.height) > 4);
+if (await minimapMenuTitle() !== 'Hide Minimap') throw new Error('View menu did not reflect minimap visibility');
+const bounds = minimapCanvas.getBoundingClientRect();
+if (Math.abs(minimap.getBoundingClientRect().right - scroller.getBoundingClientRect().right) < bounds.width - 1) {
+  throw new Error('Minimap is not on the right of the editor');
+}
+if (minimapCanvas.getContext('2d').getImageData(0, 0, minimapCanvas.width, minimapCanvas.height).data.every(value => value === 0)) {
+  throw new Error('Minimap did not paint the document');
+}
+scroller.scrollTop = 0;
+await wait(() => parseFloat(minimapViewport.style.top) === 0);
+scroller.scrollTop = 720;
+await wait(() => parseFloat(minimapViewport.style.top) > 35);
+
+const editorShowsLine = number => {
+  const line = Array.from(document.querySelectorAll('.cm-line')).find(line => line.textContent === 'Long note line ' + number);
+  if (!line) return false;
+  const { top, bottom } = line.getBoundingClientRect();
+  const viewport = scroller.getBoundingClientRect();
+  return top >= viewport.top && bottom <= viewport.bottom;
+};
+minimapCanvas.dispatchEvent(new MouseEvent('click', {
+  bubbles: true, clientX: bounds.left + 5, clientY: bounds.top + 174.5 * Math.min(3, bounds.height / 230),
+}));
+await wait(() => editorShowsLine(175));
+minimap.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
+await wait(() => editorShowsLine(230));
+
+if (!await menu('minimap')) throw new Error('View menu could not hide the minimap');
+await wait(() => minimap.hidden && !document.querySelector('#panes').classList.contains('with-minimap'));
+if (await minimapMenuTitle() !== 'Show Minimap') throw new Error('View menu did not reset the minimap label');
+
 const fence = String.fromCharCode(96).repeat(3);
 patchEditor.setText('# Heading\n\nhttps://example.com/path notes@example.org +65 9123 4567\n\n' +
   fence + 'python\nif True:\n    print("example")\n' + fence);

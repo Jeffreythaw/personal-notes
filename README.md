@@ -23,6 +23,8 @@ Click **New Note** or press `⌘N` and start typing in the **Untitled** tab. Pre
 
 The tab bar stays visible while the editor scrolls and retains each note’s selection and undo history. The notebook sidebar and Markdown preview start hidden. Click **Notebook** to show your folders and **Preview** to read formatted Markdown alongside the source. Open files autosave edits after a short pause. Use **File → Save As…** when you want to edit a separate copy. If another application changes a note on disk after you open it, WE Notes reports the conflict and keeps the editor contents available to copy. After saving a separate copy, run **Reload Note from Disk…** from the Command Palette to reopen the version on disk. The app remembers the notebook folder across launches.
 
+Choose **View → Show Minimap** to display a compact map of the note on the right. The shaded area follows the visible lines. Click anywhere on the map to scroll to that part of the note, or use the arrow and page keys when the minimap is focused. Choose **View → Hide Minimap** to close it. The minimap starts hidden on each launch.
+
 | Shortcut | Action |
 | --- | --- |
 | ⌘O | Open Files |
