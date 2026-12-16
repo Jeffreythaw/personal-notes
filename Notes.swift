@@ -347,6 +347,34 @@ final class NotebookStore {
         return ["path": path, "notebook": ["name": folder.lastPathComponent, "files": paths, "folders": folders.sorted(), "sidebar": metadata(folder)]]
     }
 
+    /// Creates an empty Markdown note inside the notebook, adding any missing folders.
+    /// Used when a wiki link points to a note that does not exist yet.
+    func createNote(_ path: String, text: String) throws {
+        guard root != nil else { throw NoteError("Open a notebook first.") }
+        guard path.lowercased().hasSuffix(".md") else { throw NoteError("Linked notes must be Markdown files.") }
+        let url = try noteURL(path)
+        try files.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        guard !files.fileExists(atPath: url.path) else { throw NoteError("A note already exists at \(path).") }
+        try Data(text.utf8).write(to: url, options: .withoutOverwriting)
+    }
+
+    /// Every line that contains `[[` in the notebook's Markdown notes, for backlinks.
+    /// Safe to call off the main thread.
+    static func wikiLinkLines(in root: URL) throws -> [[String: Any]] {
+        var lines: [[String: Any]] = []
+        for path in try notePaths(in: root) where ["md", "markdown", "mkd", "mdx"].contains((path as NSString).pathExtension.lowercased()) {
+            autoreleasepool {
+                guard let text = try? readFile(root.appendingPathComponent(path, isDirectory: false)).text,
+                      text.contains("[[") else { return }
+                for (index, line) in text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).enumerated()
+                    where line.contains("[[") {
+                    lines.append(["path": path, "line": index + 1, "text": String(line.prefix(2000))])
+                }
+            }
+        }
+        return lines
+    }
+
     /// Searches file contents. Safe to call off the main thread: it only touches
     /// the given folder and stops early once `isCancelled` returns true.
     static func search(_ query: String, in root: URL, isCancelled: () -> Bool) throws -> [[String: String]] {
@@ -656,6 +684,7 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
         command(viewMenu, "Show Minimap", "minimap")
         minimapMenuItem = viewMenu.items.last
         command(viewMenu, "Choose Syntax…", "syntax")
+        command(viewMenu, "Show Backlinks…", "backlinks", "b", modifiers: [.command, .shift])
         command(viewMenu, "Toggle Word Wrap", "wrap")
         viewMenu.addItem(.separator())
         viewMenu.addItem(withTitle: "Toggle Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
@@ -992,6 +1021,20 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
                         }
                     }
                 }
+            case "createNote":
+                try store.createNote(string("path"), text: string("text"))
+                reply(NSNull(), nil)
+            case "wikiLinks":
+                guard let root = store.root else { reply([], nil); return }
+                searchQueue.async {
+                    let result = Result { try NotebookStore.wikiLinkLines(in: root) }
+                    DispatchQueue.main.async {
+                        switch result {
+                        case .success(let lines): reply(lines, nil)
+                        case .failure(let error): reply(nil, error.localizedDescription)
+                        }
+                    }
+                }
             default:
                 throw NoteError("Unknown request.")
             }
@@ -1131,7 +1174,7 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
             FileHandle.standardError.write(Data("Smoke test failed: \(error)\n".utf8))
             exit(1)
         }
-        print("Smoke test passed: assistant streaming and stop, split, comparison, appearance, notebook replacement and conflict, notebook management, Save As formats and encoding, draft recovery, session restore, version history, Burmese Python, JavaScript, C# and C++ explanations, Python Paste Preview, Burmese hook walkthrough, JSON tree, code preview, live IDE syntax and syntax picker, minimap navigation, pinned tab bar, contact and syntax colors, paragraph wrap, case conversion, export encoding, native menus, file opening, encodings, Save As, compact layout, sidebar and preview toggles, write before saving, cancel first save, multi-cursor, Burmese text, preview, shortcuts, autosave, folder notes, search, disk watching, and conflict protection")
+        print("Smoke test passed: wiki links, backlinks, link autocomplete, assistant streaming and stop, split, comparison, appearance, notebook replacement and conflict, notebook management, Save As formats and encoding, draft recovery, session restore, version history, Burmese Python, JavaScript, C# and C++ explanations, Python Paste Preview, Burmese hook walkthrough, JSON tree, code preview, live IDE syntax and syntax picker, minimap navigation, pinned tab bar, contact and syntax colors, paragraph wrap, case conversion, export encoding, native menus, file opening, encodings, Save As, compact layout, sidebar and preview toggles, write before saving, cancel first save, multi-cursor, Burmese text, preview, shortcuts, autosave, folder notes, search, disk watching, and conflict protection")
         exit(0)
     }
 }

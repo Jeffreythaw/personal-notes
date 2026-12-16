@@ -186,3 +186,15 @@ main.sidebar-hidden.has-ai { grid-template-columns: minmax(0,1fr) clamp(278px,30
 #ai-log small { display:block; font-size:11px; color:var(--muted); margin-top:10px; }
 #ai-provider { flex:1; min-width:0; }
 #cloud-text { max-height:45vh; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; padding:12px; background:var(--sidebar); font:inherit; line-height:1.6; }
+
+/* Wiki links and backlinks */
+.cm-wikilink { color: var(--accent); text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--accent) 45%, transparent); text-underline-offset: 2px; }
+#preview a.wikilink { text-decoration: none; border-bottom: 1px solid color-mix(in srgb, var(--accent) 50%, transparent); }
+#preview a.wikilink.missing { color: var(--muted); border-bottom-style: dashed; }
+#backlinks { font-size: 11px; padding: 0 6px; color: var(--accent); background: transparent; border: 0; cursor: pointer; }
+#backlinks-panel { margin-top: 28px; padding-top: 12px; border-top: 1px solid var(--border); }
+#backlinks-panel h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 8px; }
+#backlinks-list { display: grid; gap: 4px; }
+.backlink { display: grid; gap: 2px; text-align: left; padding: 6px 8px; border-radius: 6px; background: transparent; border: 1px solid var(--border); cursor: pointer; }
+.backlink:hover { border-color: var(--accent); }
+.backlink span { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

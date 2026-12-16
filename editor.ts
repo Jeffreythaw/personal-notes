@@ -14,6 +14,9 @@ import MarkdownIt from "markdown-it";
 import { jsonPreview, sourcePreview } from "./code-preview";
 import { explainSessionStart } from "./hook-explanation";
 import { Minimap } from "./minimap";
+import {
+  newNotePath, noteStem, parseWikiLinks, resolveWikiLink, wikiLinkAt, wikiLinkCompletions, wikiLinkHighlights, wikiLinkPlugin,
+} from "./wiki-links";
 import { contactHighlights, convertCase, highlightStyle, titleCase, wrapParagraph } from "./editor-tools";
 
 type TextEncoding = "utf8" | "utf8-bom" | "utf16-le" | "utf16-be";
@@ -41,7 +44,7 @@ type Note = {
   missing?: boolean;
 };
 type Choice = { label: string; hint?: string; run: () => void };
-type PickerMode = "history" | "files" | "commands" | "contents" | "reload" | "syntax";
+type PickerMode = "backlinks" | "history" | "files" | "commands" | "contents" | "reload" | "syntax";
 
 declare global {
   interface Window {
@@ -52,7 +55,7 @@ declare global {
     diskChanged: () => void;
     runMenuCommand: (command: string) => void;
     testDiagnostics?: string[];
-    smokeEditor?: { restart: () => Promise<void>; moveToLine: (line: number) => void; setText: (text: string) => void; selectAll: () => void };
+    smokeEditor?: { restart: () => Promise<void>; moveToLine: (line: number) => void; setText: (text: string) => void; selectAll: () => void; linkCompletions: () => string[] };
   }
 }
 
@@ -105,6 +108,7 @@ const jsonSyntax = LanguageDescription.matchLanguageName(languages, "JSON", fals
 const javascriptSyntax = LanguageDescription.matchLanguageName(languages, "JavaScript", false);
 const typescriptSyntax = LanguageDescription.matchLanguageName(languages, "TypeScript", false);
 const renderer = new MarkdownIt({ html: false });
+renderer.use(wikiLinkPlugin, (target: string) => notebook ? resolveWikiLink(target, notebook.files, active?.path) : undefined);
 renderer.renderer.rules.image = (tokens, index) => renderer.utils.escapeHtml(tokens[index].content || "Image");
 
 let notebook: Notebook | null = null;
@@ -151,6 +155,23 @@ if (window.testDiagnostics) {
     selectAll() {
       view.dispatch({ selection: { anchor: 0, head: view.state.doc.length } });
     },
+    // The test window never has focus, so CodeMirror will not open its completion list; ask the editor's sources directly.
+    linkCompletions() {
+      const position = view.state.selection.main.head;
+      const context = {
+        state: view.state, pos: position, explicit: true, aborted: false,
+        tokenBefore: () => null, addEventListener: () => {},
+        matchBefore(pattern: RegExp) {
+          const line = view.state.doc.lineAt(position);
+          const text = line.text.slice(0, position - line.from);
+          const found = new RegExp(pattern.source + (pattern.source.endsWith("$") ? "" : "$")).exec(text);
+          return found ? { from: line.from + found.index, to: position, text: found[0] } : null;
+        },
+      };
+      type Source = (input: { matchBefore(pattern: RegExp): { from: number; to: number; text: string } | null }) => { options: { label: string }[] } | null;
+      return view.state.languageDataAt<Source>("autocomplete", position)
+        .flatMap(source => typeof source === "function" ? source(context)?.options.map(option => option.label) ?? [] : []);
+    },
   };
 }
 
@@ -189,6 +210,21 @@ function createState(text: string) {
       }, { dark: true }),
       syntaxHighlighting(highlightStyle),
       contactHighlights,
+      wikiLinkHighlights,
+      EditorState.languageData.of(() => [{
+        autocomplete: wikiLinkCompletions(() => isMarkdown(active?.path ?? null) ? notebook?.files ?? [] : []),
+      }]),
+      EditorView.domEventHandlers({
+        mousedown(event, editor) {
+          if (!event.metaKey || event.button !== 0) return false;
+          const position = editor.posAtCoords({ x: event.clientX, y: event.clientY });
+          const link = position === null ? undefined : wikiLinkAt(editor, position);
+          if (!link) return false;
+          event.preventDefault();
+          void followWikiLink(link.target, link.heading);
+          return true;
+        },
+      }),
       syntax.of([]),
       EditorView.contentAttributes.of({ "aria-label": "Note editor", spellcheck: "false" }),
       EditorView.updateListener.of(update => {
@@ -565,6 +601,7 @@ function showNote(note?: Note) {
   updateMinimap();
   showPosition();
   renderTabs();
+  void refreshBacklinks();
   for (const button of fileNav.querySelectorAll<HTMLButtonElement>(".note")) {
     if (button.dataset.path === note?.path) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
@@ -1014,6 +1051,8 @@ let diskCheck: Promise<void> | undefined;
 let diskCheckAgain = false;
 
 window.diskChanged = () => {
+  linkIndex = undefined;
+  void refreshBacklinks();
   if (diskCheck) {
     diskCheckAgain = true;
     return;
@@ -1025,6 +1064,122 @@ window.diskChanged = () => {
     } while (diskCheckAgain);
   })().finally(() => { diskCheck = undefined; });
 };
+
+function isMarkdown(path: string | null) {
+  return path === null || /\.(md|markdown|mkd|mdx)$/i.test(path);
+}
+
+type LinkLine = { path: string; line: number; text: string };
+let linkIndex: Promise<LinkLine[]> | undefined;
+let backlinks: LinkLine[] = [];
+let backlinkGeneration = 0;
+const backlinkButton = element<HTMLButtonElement>("backlinks");
+const backlinkPanel = element("backlinks-panel");
+const backlinkList = element("backlinks-list");
+
+/** Lines in other notes whose wiki links point to `path`, using unsaved text for open tabs. */
+async function findBacklinks(path: string): Promise<LinkLine[]> {
+  const files = notebook?.files ?? [];
+  linkIndex ??= native<LinkLine[]>("wikiLinks").catch(error => { linkIndex = undefined; throw error; });
+  const lines = (await linkIndex).filter(line => !tabs.has(line.path));
+  for (const note of tabs.values()) {
+    if (note.path === null || !files.includes(note.path) || !isMarkdown(note.path)) continue;
+    noteText(note).split(/\r?\n/).forEach((text, index) => {
+      if (text.includes("[[")) lines.push({ path: note.path!, line: index + 1, text });
+    });
+  }
+  return lines
+    .filter(line => line.path !== path && parseWikiLinks(line.text).some(link => resolveWikiLink(link.target, files, line.path) === path))
+    .sort((left, right) => left.path.localeCompare(right.path) || left.line - right.line);
+}
+
+async function refreshBacklinks() {
+  const generation = ++backlinkGeneration;
+  const path = active?.path;
+  if (!notebook || !path || !isMarkdown(path) || !notebook.files.includes(path)) {
+    backlinks = [];
+  } else {
+    try {
+      const found = await findBacklinks(path);
+      if (generation !== backlinkGeneration) return;
+      backlinks = found;
+    } catch {
+      if (generation !== backlinkGeneration) return;
+      backlinks = [];
+    }
+  }
+  const notes = new Set(backlinks.map(line => line.path)).size;
+  backlinkButton.hidden = notes === 0;
+  backlinkButton.textContent = `← ${notes} linked`;
+  backlinkButton.title = `${notes} ${notes === 1 ? "note links" : "notes link"} here · ⌘⇧B`;
+  backlinkPanel.hidden = notes === 0;
+  backlinkList.replaceChildren(...backlinks.map(line => {
+    const entry = button("", () => { void openAtLine(line.path, line.line); }, "backlink");
+    const name = document.createElement("strong");
+    name.textContent = noteStem(line.path);
+    const snippet = document.createElement("span");
+    snippet.textContent = line.text.trim().slice(0, 160);
+    entry.append(name, snippet);
+    return entry;
+  }));
+}
+
+function goToLine(editor: EditorView, number: number) {
+  const line = editor.state.doc.line(Math.max(1, Math.min(number, editor.state.doc.lines)));
+  editor.dispatch({ selection: { anchor: line.from }, effects: EditorView.scrollIntoView(line.from, { y: "center" }) });
+  editor.focus();
+}
+
+async function openAtLine(path: string, line: number) {
+  await openNote(path);
+  if (active?.path === path) goToLine(view, line);
+}
+
+/** Opens the note a wiki link points to, creating it in the notebook when it does not exist yet. */
+async function followWikiLink(target: string, heading?: string) {
+  if (!notebook) {
+    report("Open a notebook folder to follow links between notes.", true);
+    return;
+  }
+  let path = resolveWikiLink(target, notebook.files, active?.path);
+  if (!path) {
+    const created = newNotePath(target);
+    if (!created) {
+      report(`"${target}" cannot be used as a note name.`, true);
+      return;
+    }
+    try {
+      await native<void>("createNote", { path: created, text: `# ${created.split("/").at(-1)!.replace(/\.md$/i, "")}\n\n` });
+      notebook = await native<Notebook>("list");
+      renderNotebook();
+      path = created;
+    } catch (error) {
+      problem(error);
+      return;
+    }
+  }
+  await openNote(path);
+  if (active?.path !== path) return;
+  if (heading) {
+    const wanted = heading.normalize("NFC").toLocaleLowerCase();
+    for (let number = 1; number <= view.state.doc.lines; number++) {
+      const match = /^#{1,6}\s+(.*?)\s*#*\s*$/.exec(view.state.doc.line(number).text);
+      if (match && match[1].normalize("NFC").toLocaleLowerCase() === wanted) {
+        goToLine(view, number);
+        return;
+      }
+    }
+    report(`Heading "${heading}" not found in ${noteStem(path)}`, true);
+  }
+}
+
+preview.addEventListener("click", event => {
+  const link = (event.target as Element).closest?.<HTMLAnchorElement>("a.wikilink");
+  if (!link) return;
+  event.preventDefault();
+  void followWikiLink(link.dataset.target ?? "", link.dataset.heading);
+});
+backlinkButton.addEventListener("click", () => showPicker("backlinks"));
 
 let mode: PickerMode = "files";
 let choices: Choice[] = [];
@@ -1047,6 +1202,7 @@ const commands: Choice[] = [
   { label: "Save Note", hint: "⌘S", run: () => { void saveActiveNote(); } },
   { label: "Save As", hint: "⌘⇧S", run: () => { void saveActiveNote(true); } },
   { label: "Choose Syntax…", run: () => showPicker("syntax") },
+  { label: "Show Backlinks", hint: "⌘⇧B", run: () => showPicker("backlinks") },
   { label: "Toggle Word Wrap", run: toggleWrap },
   { label: "Wrap Paragraph at 80 Columns", run: () => { if (active) wrapCurrentParagraph(); } },
   { label: "Convert to Uppercase", run: () => { if (active) changeCase(text => text.toUpperCase()); } },
@@ -1127,7 +1283,9 @@ function updatePicker() {
     }, 160);
     return;
   }
-  const options = mode === "history" ? historyChoices : mode === "commands" ? commands : mode === "syntax" ? syntaxChoices() : (notebook?.files ?? []).map(path => ({
+  const options = mode === "backlinks" ? backlinks.map(line => ({
+    label: noteStem(line.path), hint: line.text.trim().slice(0, 90), run: () => { void openAtLine(line.path, line.line); },
+  })) : mode === "history" ? historyChoices : mode === "commands" ? commands : mode === "syntax" ? syntaxChoices() : (notebook?.files ?? []).map(path => ({
     label: path, run: () => { void openNote(path); },
   }));
   const results = options.map(option => ({ option, score: fuzzyScore(option.label, input) }))
@@ -1156,9 +1314,13 @@ function syntaxChoices(): Choice[] {
 
 function showPicker(nextMode: PickerMode) {
   if (switching || (nextMode === "syntax" || nextMode === "history" ? !active : !notebook && nextMode !== "commands")) return;
+  if (nextMode === "backlinks" && !backlinks.length) {
+    report(active?.path ? `No notes link to ${noteStem(active.path)} yet` : "Open a note to see its backlinks");
+    return;
+  }
   mode = nextMode;
   pickerLabel.textContent = {
-    history: "Version History · Open as a new draft", files: "Quick Open", commands: "Command Palette", contents: "Search All Notes",
+    backlinks: "Backlinks · Notes that link here", history: "Version History · Open as a new draft", files: "Quick Open", commands: "Command Palette", contents: "Search All Notes",
     reload: "Reload Note from Disk", syntax: "Choose Syntax",
   }[mode];
   createButton.hidden = mode !== "reload";
@@ -1612,6 +1774,7 @@ const menuCommands: Record<string, () => void> = {
   assistant: toggleAssistant,
   settings: () => element<HTMLDialogElement>("settings").showModal(),
   split: toggleSplit, compare: compareTabs,
+  backlinks: () => showPicker("backlinks"),
   fold: () => foldAll(focusedEditor()), unfold: () => unfoldAll(focusedEditor()),
   batch: () => { if (notebook) { resetPlan(); batch.showModal(); } else report("Open a notebook first."); },
   pdf: () => { void exportNote("pdf"); },
@@ -1679,7 +1842,7 @@ document.addEventListener("keydown", event => {
   const shortcuts: Record<string, string> = {
     n: "new", o: "openFiles", "shift+o": "openNotebook", p: "quickOpen",
     "shift+p": "palette", "shift+f": "findFiles", "\\": "sidebar",
-    "shift+v": "preview", s: "save", "shift+s": "saveAs", w: "close",
+    "shift+v": "preview", "shift+b": "backlinks", s: "save", "shift+s": "saveAs", w: "close",
   };
   const command = shortcuts[key];
   if (!command) return;

@@ -49,6 +49,10 @@
           </header>
           <div id="preview-scroll">
             <article id="preview"></article>
+            <section id="backlinks-panel" hidden aria-label="Backlinks">
+              <h2>Linked from</h2>
+              <div id="backlinks-list"></div>
+            </section>
             <section id="local-explanation" hidden aria-label="Code explanation">
               <h2>Code explanation</h2>
               <p id="explain-status" role="status"></p>
@@ -74,7 +78,7 @@
       <div class="ai-bottom"><span id="ai-status" role="status"></span><button id="ai-stop" hidden>Stop</button><button id="ai-send" class="accent">Send</button></div>
     </aside>
   </main>
-  <footer><span id="status" role="status">Ready</span><div class="editor-status"><span id="counts"></span><span id="position"></span><span id="file-format"></span></div></footer>
+  <footer><span id="status" role="status">Ready</span><div class="editor-status"><button id="backlinks" type="button" hidden></button><span id="counts"></span><span id="position"></span><span id="file-format"></span></div></footer>
   <dialog class="tool" id="cloud-confirm">
     <h2>Send to Google Gemini?</h2>
     <p>Review the text below. Google will receive it for processing. Charges may apply.</p>

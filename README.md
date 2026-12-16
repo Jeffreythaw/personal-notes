@@ -47,9 +47,17 @@ Choose **View → Show Minimap** to display a compact map of the note on the rig
 | ⌘G | Go to line |
 | ⌘&#92; | Toggle Notebook Sidebar |
 | ⌘⇧V | Toggle Preview |
+| ⌘⇧B | Show notes that link to the current note |
+| ⌘-click a `[[link]]` | Open the linked note |
 | ⌘S | Save |
 | ⌘⇧S | Save As |
 | ⌘W | Close Tab |
+
+## Links between notes
+
+Write `[[Note name]]` to link to another note in the notebook. Typing `[[` suggests note names. `[[Folder/Note]]` picks a note in a specific folder, `[[Note#Heading]]` jumps to a heading, and `[[Note|shown text]]` changes the link text. Click a link in the preview, or ⌘-click it in the editor, to open the note. A link to a note that does not exist yet creates it.
+
+The footer shows how many notes link to the current note. Click it, or press ⌘⇧B, to open one of them at the linking line. The same list appears under the preview as **Linked from**.
 
 ## File formats
 

@@ -538,4 +538,50 @@ await wait(() => aiStop.hidden);
 document.querySelector('#ai-clear').click();
 if (aiLog.textContent) throw new Error('Chat clear failed');
 document.querySelector('#ai-close').click();
+
+// Wiki links and backlinks.
+if (!document.querySelector('#side-pane').hidden) document.querySelector('#unsplit').click();
+await bridge.postMessage({ action: 'createNote', path: 'Links/Hub.md', text: '# Hub\n\nSee [[Sample]] and [[Brand New|a new page]].\nJump to [[Hub#Tail]].\n\n## Tail\n' });
+await wait(() => document.querySelector('[data-path="Links/Hub.md"]'));
+const openByName = async name => {
+  key(document.querySelector('.cm-content'), 'p');
+  const finder = document.querySelector('#query');
+  finder.value = name;
+  finder.dispatchEvent(new Event('input'));
+  await wait(() => document.querySelector('#matches button')?.textContent.startsWith(name));
+  document.querySelector('#matches button').click();
+};
+await openByName('Links/Hub.md');
+await wait(() => document.querySelector('.tab.active button')?.textContent === 'Hub');
+if (!document.querySelector('.cm-wikilink')) throw new Error('Wiki links are not highlighted in the editor');
+if (document.querySelector('#preview-pane').hidden) key(document.querySelector('.cm-content'), 'V', true);
+await wait(() => document.querySelectorAll('#preview a.wikilink').length === 3);
+const [toSample, toNew, toHeading] = document.querySelectorAll('#preview a.wikilink');
+if (toSample.classList.contains('missing') || !toNew.classList.contains('missing') || toNew.textContent !== 'a new page') {
+  throw new Error('Wiki link resolution or labels are wrong');
+}
+toSample.click();
+await wait(() => document.querySelector('.tab.active button')?.textContent === 'Sample');
+await wait(() => !document.querySelector('#backlinks').hidden && document.querySelector('#backlinks').textContent === '← 1 linked');
+if (!document.querySelector('#backlinks-list .backlink')?.textContent.startsWith('Links/Hub')) throw new Error('Backlinks panel');
+key(document.querySelector('.cm-content'), 'B', true);
+await wait(() => document.querySelector('#picker').open && document.querySelector('#matches button')?.textContent.startsWith('Links/Hub'));
+document.querySelector('#matches button').click();
+await wait(() => document.querySelector('.tab.active button')?.textContent === 'Hub' && document.querySelector('#position').textContent.startsWith('Ln 3,'));
+document.querySelectorAll('#preview a.wikilink')[2].click();
+await wait(() => document.querySelector('#position').textContent.startsWith('Ln 6,'));
+document.querySelectorAll('#preview a.wikilink')[1].click();
+await wait(() => document.querySelector('.tab.active button')?.textContent === 'Brand New');
+if ((await bridge.postMessage({ action: 'read', path: 'Brand New.md' })) !== '# Brand New\n\n') throw new Error('Missing link did not create the note');
+await openByName('Links/Hub.md');
+await wait(() => document.querySelector('.tab.active button')?.textContent === 'Hub');
+const mark = document.querySelector('.cm-wikilink');
+const box = mark.getBoundingClientRect();
+mark.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, metaKey: true, button: 0, clientX: box.left + 4, clientY: box.top + box.height / 2 }));
+await wait(() => document.querySelector('.tab.active button')?.textContent === 'Sample');
+await openByName('Links/Hub.md');
+await wait(() => document.querySelector('.tab.active button')?.textContent === 'Hub');
+window.smokeEditor.moveToLine(6);
+document.execCommand('insertText', false, '[[Sam');
+await wait(() => { const suggested = window.smokeEditor.linkCompletions(); return suggested.includes('Sample') && suggested.includes('Links/Hub'); });
 return true;
