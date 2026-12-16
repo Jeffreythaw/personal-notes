@@ -2,11 +2,24 @@
 
 Personal Notes is an offline macOS app for organizing plain Markdown files and editing them with Sublime-style keyboard shortcuts.
 
-## Download and open
+## Install from source
 
-Download the [Apple silicon ZIP](https://github.com/Jeffreythaw/personal-notes/releases/latest) for macOS 13 or later. Extract it, launch **Personal Notes.app**, and select **Open Folder…** to start a notebook. An empty folder works. A new note named `Work/Meeting notes` creates the subfolder and saves `Meeting notes.md`.
+You need macOS 13 or later, Node.js with npm, and [Apple's Xcode Command Line Tools](https://developer.apple.com/documentation/xcode/installing-the-command-line-tools) or Xcode. Run these commands in Terminal:
 
-The download is ad hoc signed. The download has no Apple notarization. [Apple explains first-launch alerts](https://support.apple.com/en-us/102445). You can also build the app from the source below.
+```sh
+git clone https://github.com/Jeffreythaw/personal-notes.git
+cd personal-notes
+./install.sh
+open "$HOME/Applications/Personal Notes.app"
+```
+
+The script builds Personal Notes on your Mac for your Mac's architecture and installs it in your user Applications folder. This route uses a locally built app and leaves Gatekeeper settings alone. If you're reinstalling, move the existing `Personal Notes.app` aside first. The notebook files stay in the folder you chose for them.
+
+## Download the prebuilt ZIP
+
+The [Apple silicon ZIP](https://github.com/Jeffreythaw/personal-notes/releases/latest) is ad hoc signed and hasn't been notarized by Apple. macOS may show a first-launch alert for that download. [Apple explains first-launch alerts](https://support.apple.com/en-us/102445).
+
+After opening the app, select **Open Folder…** to start a notebook. An empty folder works. A new note named `Work/Meeting notes` creates the subfolder and saves `Meeting notes.md`.
 
 The left sidebar shows the folder structure. Tabs retain each open note's selection and undo history. The right pane renders Markdown alongside the source. Edits autosave after a short pause. If another application changes a note on disk after you open it, Personal Notes reports the conflict and keeps the editor contents available to copy. After saving a separate copy, run **Reload Note from Disk…** from the Command Palette to reopen the version on disk. The app remembers the notebook folder across launches.
 
