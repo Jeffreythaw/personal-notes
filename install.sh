@@ -41,7 +41,7 @@ mkdir -p "$applications"
 work=$(mktemp -d "$applications/.personal-notes-install.XXXXXXXX")
 trap '/usr/bin/find "$work" -depth -delete' EXIT
 
-"$source_dir/build.sh" "$work"
+/bin/zsh "$source_dir/build.sh" "$work"
 archives=("$work"/"Personal Notes "*.zip(N))
 if (( ${#archives} != 1 )); then
     print -u2 "The local build did not produce a single Personal Notes archive."
