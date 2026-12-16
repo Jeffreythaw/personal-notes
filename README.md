@@ -100,3 +100,11 @@ Open two tabs and click **Split**. Choose a different right-hand tab from its dr
 **View → Editor Settings** (⌘,) saves Dark, Light or System appearance, editor font, size and tab width on this Mac. The status bar counts whitespace-separated words and Unicode code points in the primary editor.
 
 **Find → Replace in Notebook** previews case-sensitive literal matches in saved files. Select files to replace every occurrence in those files. Empty replacement deletes matching text. The preview shows the first match and count per file, with a total budget of 32 million UTF-16 units for originals and replacements. Unreadable or oversized results are counted as skipped. Files with unsaved edits or changed disk contents are skipped at apply time. Each file is saved separately. Use Version History for earlier text.
+
+### Local Assistant (0.5.0)
+
+Open **AI** or **Tools → Local AI Assistant** (⌥⌘A). Select a local Ollama model and check the scope label before sending. The assistant uses the main selection in the last focused editor or the whole note when nothing is selected. The limit is 12,000 UTF-8 bytes for source text and 2,000 for a question. Press ⌘ Return to send. Use Stop to cancel generation. Closing the sidebar hides it without cancelling.
+
+Chat and draft questions are held in memory per tab. Requests include up to four recent conversation messages, each limited to 500 characters. Clear removes the current chat. Open as draft creates a separate note covered by normal recovery. Verify technical terms, dates, numbers and translations. The assistant uses the loopback Ollama endpoint only. No cloud fallback is configured. The existing Explain with Local AI feature keeps its original model and structured explanations.
+
+Run the app with `--smoke-test` for mock chat or `--smoke-test --live-chat` to exercise streaming against installed local models using test notes.

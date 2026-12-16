@@ -465,6 +465,7 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
     private var window: NSWindow!
     private var web: WKWebView!
     private let entry = URL(string: "notes-app://editor/index.html")!
+    private var chatTask: Task<Void, Never>?
     private let smokeTest = CommandLine.arguments.contains("--smoke-test")
     private var smokeFolder: URL?
     private var smokeSaveRequests = 0
@@ -667,6 +668,7 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
         command(go, "Next Tab", "nextTab", "]", modifiers: [.command, .shift])
 
         let tools = menu("Tools")
+        command(tools, "Local AI Assistant", "assistant", "a", modifiers: [.command, .option])
         command(tools, "Explain with Local AI", "explainCode")
         command(tools, "Command Palette…", "palette", "p", modifiers: [.command, .shift])
         let notebook = menu("Notebook")
@@ -887,6 +889,37 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
                 guard let visible = body["visible"] as? Bool else { throw NoteError("Missing minimap visibility.") }
                 minimapMenuItem?.title = visible ? "Hide Minimap" : "Show Minimap"
                 reply(NSNull(), nil)
+            case "models":
+                if smokeTest && !CommandLine.arguments.contains("--live-chat") { reply(["test-local"], nil); return }
+                Task { @MainActor in
+                    do { reply(try await LocalAI().models(), nil) }
+                    catch { reply(nil, error.localizedDescription) }
+                }
+            case "stopChat":
+                chatTask?.cancel()
+                reply(NSNull(), nil)
+            case "chat":
+                let model = try string("model"), source = try string("source"), question = try string("question")
+                let id = try string("id")
+                let history = body["history"] as? [[String:String]] ?? []
+                chatTask?.cancel()
+                chatTask = Task { @MainActor [self] in
+                    do {
+                        let emit: @MainActor (String) async throws -> Void = { [weak self] text in
+                            try Task.checkCancellation()
+                            _ = try await self?.web.callAsyncJavaScript("window.chatChunk(id, text)",
+                                arguments: ["id": id, "text": text], in: nil, contentWorld: .page)
+                        }
+                        if self.smokeTest && !CommandLine.arguments.contains("--live-chat") {
+                            try await Task.sleep(nanoseconds: 150_000_000)
+                            try await emit("Local ")
+                            try await emit("reply")
+                        } else {
+                            try await LocalAI().chat(model: model, source: source, question: question, history: history, emit: emit)
+                        }
+                        reply(NSNull(), nil)
+                    } catch { reply(nil, Task.isCancelled ? "Stopped" : error.localizedDescription) }
+                }
             case "explainCode":
                 let source = try string("source")
                 let syntax = String(try string("syntax").prefix(100))
@@ -1075,7 +1108,7 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
             FileHandle.standardError.write(Data("Smoke test failed: \(error)\n".utf8))
             exit(1)
         }
-        print("Smoke test passed: split, comparison, appearance, notebook replacement and conflict, notebook management, Save As formats and encoding, draft recovery, session restore, version history, Burmese Python, JavaScript, C# and C++ explanations, Python Paste Preview, Burmese hook walkthrough, JSON tree, code preview, live IDE syntax and syntax picker, minimap navigation, pinned tab bar, contact and syntax colors, paragraph wrap, case conversion, export encoding, native menus, file opening, encodings, Save As, compact layout, sidebar and preview toggles, write before saving, cancel first save, multi-cursor, Burmese text, preview, shortcuts, autosave, folder notes, search, disk watching, and conflict protection")
+        print("Smoke test passed: assistant streaming and stop, split, comparison, appearance, notebook replacement and conflict, notebook management, Save As formats and encoding, draft recovery, session restore, version history, Burmese Python, JavaScript, C# and C++ explanations, Python Paste Preview, Burmese hook walkthrough, JSON tree, code preview, live IDE syntax and syntax picker, minimap navigation, pinned tab bar, contact and syntax colors, paragraph wrap, case conversion, export encoding, native menus, file opening, encodings, Save As, compact layout, sidebar and preview toggles, write before saving, cancel first save, multi-cursor, Burmese text, preview, shortcuts, autosave, folder notes, search, disk watching, and conflict protection")
         exit(0)
     }
 }

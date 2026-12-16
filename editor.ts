@@ -48,6 +48,7 @@ declare global {
     webkit: { messageHandlers: { notes: { postMessage(body: object): Promise<unknown> } } };
     keepDrafts: () => Promise<void>;
     flushNotes: () => Promise<boolean>;
+    chatChunk: (id: string, text: string) => void;
     diskChanged: () => void;
     runMenuCommand: (command: string) => void;
     testDiagnostics?: string[];
@@ -193,12 +194,14 @@ function createState(text: string) {
       EditorView.updateListener.of(update => {
         if (update.view === second && side) {
           side.state = update.state;
+          aiScope();
           if (update.docChanged) scheduleSave(side);
           if (update.docChanged || update.selectionSet) scheduleSnapshot();
           return;
         }
         if (!active) return;
         active.state = update.state;
+        aiScope();
         if (update.docChanged || update.selectionSet) scheduleSnapshot();
         showPosition();
         if (update.docChanged || update.geometryChanged || update.viewportChanged) minimap.refresh();
@@ -544,6 +547,7 @@ window.flushNotes = async () => {
 function showNote(note?: Note) {
   const previous = active;
   active = note;
+  changeTarget(note);
   if (side) syncSplit(side === note ? previous : side);
   scheduleSnapshot();
   empty.hidden = Boolean(note);
@@ -1275,6 +1279,7 @@ function syncSplit(other: Note | undefined) {
     if (!second) second = new EditorView({parent: element("side-editor"), state: other.state});
     else if (second.state !== other.state) second.setState(other.state);
   }
+  if (targetNote !== active && targetNote !== side) changeTarget(active);
   element("split").setAttribute("aria-pressed", String(!!side));
   updatePreview();
 }
@@ -1418,7 +1423,133 @@ applyButton.onclick = async () => {
   }
 };
 
+type Turn = {role: "user" | "assistant"; content: string};
+const threads = new WeakMap<Note, Turn[]>();
+const assistant = element("assistant");
+const model = element<HTMLSelectElement>("ai-model");
+const question = element<HTMLTextAreaElement>("ai-question");
+const log = element("ai-log");
+const aiStatus = element("ai-status");
+const send = element<HTMLButtonElement>("ai-send");
+const stop = element("ai-stop");
+const quickActions = element("ai-actions");
+let running: {id: string; note: Note; answer: Turn} | undefined;
+let sequence = 0;
+let targetNote: Note | undefined;
+const pendingPrompts = new WeakMap<Note, string>();
+function changeTarget(note?: Note) {
+  if (targetNote === note) return;
+  if (targetNote) pendingPrompts.set(targetNote, question.value);
+  targetNote = note;
+  question.value = note ? pendingPrompts.get(note) ?? "" : "";
+  aiStatus.textContent = running ? "Request in progress" : "On this Mac · Ollama";
+  if (!assistant.hidden) renderChat();
+}
+element("side-editor").addEventListener("focusin", () => changeTarget(side));
+element("editor").addEventListener("focusin", () => changeTarget(active));
+const prompts = {
+  Explain: "Explain this in natural Burmese. Keep code identifiers and technical terms in English.",
+  Summarize: "Summarize the key points briefly in the original language.",
+  Rewrite: "Rewrite in clear professional English. Return only the rewritten text.",
+  "To Burmese": "Translate into natural Burmese. Copy weekdays, dates, numbers, units and technical terms exactly in English, including diameter and radius. Return only the translation.",
+  "To English": "Translate into English. Return only the translation.",
+};
+function aiScope() {
+  if (assistant.hidden) return;
+  const note = targetNote;
+  element("ai-scope").textContent = note ? (note.state.selection.main.empty ? "Whole note · " : "Selection · ") + (note.path ?? note.label) : "Open a note first";
+}
+function renderChat() {
+  aiScope();
+  log.replaceChildren();
+  const busy = !!running;
+  model.disabled = busy;
+  send.hidden = busy;
+  stop.hidden = !busy;
+  for (const control of assistant.querySelectorAll<HTMLButtonElement>("#ai-actions button,#ai-refresh,#ai-clear")) control.disabled = busy;
+  send.disabled = !model.value || !targetNote;
+  for (const turn of targetNote && threads.get(targetNote) || []) {
+    const p = document.createElement("p");
+    p.className = turn.role;
+    p.textContent = turn.content;
+    if (turn.role === "assistant" && turn !== running?.answer && turn.content) {
+      const warning = document.createElement("small");
+      warning.textContent = "Check dates, quantities and technical terms against the source.";
+      p.append(warning);
+      p.append(button("Open as draft", () => detached("AI draft", turn.content)));
+    }
+    log.append(p);
+  }
+  log.scrollTop = log.scrollHeight;
+}
+async function refreshModels() {
+  const last = model.value;
+  aiStatus.textContent = "Checking Ollama…";
+  try {
+    const names = await native<string[]>("models");
+    model.replaceChildren(...names.map(name => new Option(name,name)));
+    model.value = names.includes(last) ? last : names.find(n => n.startsWith("qwen3:4b-instruct")) ?? names[0] ?? "";
+    aiStatus.textContent = names.length ? "On this Mac · Ollama" : "No local models found";
+  } catch (error) { model.replaceChildren(); aiStatus.textContent = String(error); }
+  renderChat();
+}
+function toggleAssistant() {
+  assistant.hidden = !assistant.hidden;
+  workspace.classList.toggle("has-ai", !assistant.hidden);
+  element("ai-toggle").setAttribute("aria-pressed", String(!assistant.hidden));
+  if (assistant.hidden) { view.focus(); return; }
+  changeTarget(targetNote === side && side ? side : active);
+  renderChat();
+  if (!running && !model.value) void refreshModels();
+  question.focus();
+}
+function askAI(prompt = question.value.trim(), label = prompt) {
+  const note = targetNote;
+  if (running || !note || !prompt || !model.value) return;
+  const {doc, selection} = note.state;
+  const {from,to,empty} = selection.main;
+  const source = empty ? doc.toString() : doc.sliceString(from,to);
+  if (new TextEncoder().encode(source).length > 12000) {
+    aiStatus.textContent = "Select a shorter excerpt (12 KB max)."; return;
+  }
+  const history = threads.get(note) ?? [];
+  const answer: Turn = {role:"assistant",content:""};
+  const id = String(++sequence);
+  running = {id,note,answer};
+  threads.set(note,[...history.slice(-18),{role:"user",content:label},answer]);
+  if (label === prompt) { question.value = ""; pendingPrompts.delete(note); }
+  aiStatus.textContent = "Waiting for " + model.value + "…";
+  renderChat();
+  void native("chat",{id,model:model.value,source,question:prompt,history:history.slice(-4)}).then(() => {
+    if (running?.id === id) aiStatus.textContent = "Completed locally";
+  }).catch(error => {
+    if (running?.id === id) {
+      aiStatus.textContent = String(error);
+      if (!answer.content) threads.set(note,history);
+    }
+  }).finally(() => {
+    if (running?.id === id) { running = undefined; renderChat(); }
+  });
+}
+window.chatChunk = (id, text) => {
+  if (!running || running.id !== id) return;
+  running.answer.content += text;
+  if (targetNote !== running.note) return;
+  aiStatus.textContent = "Generating…";
+  const follow = log.scrollHeight - log.scrollTop - log.clientHeight < 48;
+  log.lastElementChild?.append(document.createTextNode(text));
+  if (follow) log.scrollTop = log.scrollHeight;
+};
+for (const [label,prompt] of Object.entries(prompts)) quickActions.append(button(label, () => askAI(prompt,label)));
+element("ai-toggle").onclick = element("ai-close").onclick = toggleAssistant;
+element("ai-refresh").onclick = refreshModels;
+element("ai-clear").onclick = () => { if (targetNote) threads.delete(targetNote); renderChat(); };
+stop.onclick = () => { void native("stopChat").catch(problem); };
+send.onclick = () => askAI();
+question.onkeydown = e => { if (e.metaKey && e.key === "Enter" && !e.isComposing) { e.preventDefault(); askAI(); } };
+
 const menuCommands: Record<string, () => void> = {
+  assistant: toggleAssistant,
   settings: () => element<HTMLDialogElement>("settings").showModal(),
   split: toggleSplit, compare: compareTabs,
   fold: () => foldAll(focusedEditor()), unfold: () => unfoldAll(focusedEditor()),
@@ -1466,6 +1597,7 @@ const menuCommands: Record<string, () => void> = {
 };
 
 window.runMenuCommand = name => {
+  if (document.activeElement === question && ["undo","redo","selectLine"].includes(name)) { document.execCommand(name); return; }
   if (manager.open || document.querySelector(".tool[open]")) return;
   if (switching) return;
   if (picker.open && name !== "close") {
