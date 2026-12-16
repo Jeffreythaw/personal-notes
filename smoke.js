@@ -8,8 +8,19 @@ const wait = async check => {
 const key = (target, value, shiftKey = false) => target.dispatchEvent(
   new KeyboardEvent('keydown', { key: value, metaKey: true, shiftKey, bubbles: true, cancelable: true })
 );
-const notebook = await window.webkit.messageHandlers.notes.postMessage({action: 'list'});
-if (!notebook?.files?.includes('Sample.md')) throw new Error('Missing fixture: ' + JSON.stringify(notebook));
+const bridge = window.webkit.messageHandlers.notes;
+if (await bridge.postMessage({ action: 'list' }) !== null) throw new Error('Expected no notebook');
+const newNote = document.querySelector('#new-note');
+if (newNote.disabled) throw new Error('New Note disabled on first launch');
+if (document.title !== 'WE Notes') throw new Error('Incorrect app name');
+newNote.click();
+await wait(() => document.querySelector('#picker').open);
+const query = document.querySelector('#query');
+query.value = 'First note';
+query.dispatchEvent(new Event('input'));
+document.querySelector('#create-note').click();
+await wait(() => document.querySelector('.tab.active button')?.textContent === 'First note');
+document.querySelector('[data-path="Sample.md"]').click();
 await wait(() => document.querySelector('#preview h1')?.textContent === 'Sample');
 if (getComputedStyle(document.body).display !== 'grid') throw new Error('Missing application styles');
 const editor = document.querySelector('.cm-content');
@@ -21,7 +32,6 @@ document.execCommand('insertText', false, 'မြန်မာ');
 await wait(() => document.querySelector('#preview p')?.textContent === 'မြန်မာ မြန်မာ');
 await wait(() => document.querySelector('#status').textContent === 'Saved to disk');
 key(editor, 'p');
-const query = document.querySelector('#query');
 query.value = 'Windows';
 query.dispatchEvent(new Event('input'));
 document.querySelector('#matches button').click();
@@ -37,7 +47,6 @@ query.value = 'Work/New note';
 query.dispatchEvent(new Event('input'));
 document.querySelector('#create-note').click();
 await wait(() => document.querySelector('.tab.active button')?.textContent === 'New note');
-const bridge = window.webkit.messageHandlers.notes;
 let blocked = false;
 try { await bridge.postMessage({ action: 'save', path: 'Sample.md', expected: 'stale', text: 'overwrite' }); }
 catch (error) { blocked = String(error).includes('changed on disk'); }

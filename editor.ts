@@ -66,7 +66,7 @@ let notebook: Notebook | null = null;
 const tabs = new Map<string, Note>();
 let active: Note | undefined;
 let previewVisible = true;
-let switching = false;
+let switching = true;
 let opening = 0;
 const collapsedFolders = new Set<string>();
 let previewTimer: number | undefined;
@@ -293,7 +293,6 @@ function renderNotebook() {
   fileNav.replaceChildren();
   folderName.textContent = notebook?.name ?? "Notebook";
   folderName.title = folderName.textContent;
-  newButton.disabled = !notebook;
   quickButton.disabled = !notebook;
   element("empty-title").textContent = notebook ? "No note open" : "Open a notebook folder";
   element("empty-detail").textContent = notebook
@@ -335,31 +334,36 @@ function renderNotebook() {
   }
 }
 
-async function chooseNotebook() {
-  if (switching) return;
+async function chooseNotebook(openFirst = true): Promise<boolean> {
+  if (switching) return false;
   switching = true;
   ++opening;
   workspace.inert = true;
+  let selected: Notebook | null;
   try {
-    if (!await flush()) return;
-    const selected = await native<Notebook | null>("choose");
-    if (!selected) return;
-    const first = selected.files[0];
+    if (!await flush()) return false;
+    selected = await native<Notebook | null>("choose");
+    if (!selected) return false;
     notebook = selected;
     collapsedFolders.clear();
     tabs.clear();
     showNote();
     renderNotebook();
     report(`Opened ${selected.name}`);
-    switching = false;
-    workspace.inert = false;
-    if (first) await openNote(first);
   } catch (error) {
     problem(error);
+    return false;
   } finally {
     switching = false;
     workspace.inert = false;
   }
+  if (openFirst && selected.files[0]) await openNote(selected.files[0]);
+  return true;
+}
+
+async function requestNewNote() {
+  if (switching) return;
+  if (notebook || await chooseNotebook(false)) showPicker("new");
 }
 
 async function reloadNote() {
@@ -407,7 +411,7 @@ let searchGeneration = 0;
 let searchTimer: number | undefined;
 
 const commands: Choice[] = [
-  { label: "New Note", hint: "⌘N", run: () => showPicker("new") },
+  { label: "New Note", hint: "⌘N", run: () => { void requestNewNote(); } },
   { label: "Open Notebook Folder", hint: "⌘O", run: () => { void chooseNotebook(); } },
   { label: "Quick Open", hint: "⌘P", run: () => showPicker("files") },
   { label: "Search All Notes", hint: "⌘⇧F", run: () => showPicker("contents") },
@@ -579,12 +583,12 @@ createButton.addEventListener("click", () => {
   else void createNote();
 });
 element("picker-cancel").addEventListener("click", () => picker.close());
-newButton.addEventListener("click", () => showPicker("new"));
+newButton.addEventListener("click", () => { void requestNewNote(); });
 quickButton.addEventListener("click", () => showPicker("files"));
 previewButton.addEventListener("click", togglePreview);
 folderButton.addEventListener("click", () => { void chooseNotebook(); });
 element("empty-action").addEventListener("click", () => {
-  if (notebook) showPicker("new");
+  if (notebook) void requestNewNote();
   else void chooseNotebook();
 });
 
@@ -592,7 +596,7 @@ document.addEventListener("keydown", event => {
   if (!event.metaKey || event.ctrlKey || event.altKey || event.isComposing) return;
   const key = `${event.shiftKey ? "shift+" : ""}${event.key.toLowerCase()}`;
   const shortcuts: Record<string, () => void> = {
-    n: () => showPicker("new"),
+    n: () => { void requestNewNote(); },
     o: () => { if (!picker.open) void chooseNotebook(); },
     p: () => showPicker("files"),
     "shift+p": () => showPicker("commands"),
@@ -610,12 +614,13 @@ document.addEventListener("keydown", event => {
 async function start() {
   try {
     notebook = await native<Notebook | null>("startup");
-    renderNotebook();
-    if (notebook?.files[0]) await openNote(notebook.files[0]);
   } catch (error) {
-    renderNotebook();
     problem(error);
+  } finally {
+    renderNotebook();
+    switching = false;
   }
+  if (notebook?.files[0]) await openNote(notebook.files[0]);
 }
 
 renderNotebook();

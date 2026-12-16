@@ -12,19 +12,17 @@ final class NotebookStore {
     private let key = "NotebookFolder"
     private var root: URL?
 
-    init(testFolder: URL?) {
-        if let testFolder {
-            root = testFolder.resolvingSymlinksInPath()
-        } else if let path = defaults.string(forKey: key), files.fileExists(atPath: path) {
+    init(restoreLastNotebook: Bool) {
+        if restoreLastNotebook, let path = defaults.string(forKey: key), files.fileExists(atPath: path) {
             root = URL(fileURLWithPath: path, isDirectory: true).resolvingSymlinksInPath()
         }
     }
 
-    func choose(_ folder: URL) throws -> [String: Any] {
+    func choose(_ folder: URL, remember: Bool = true) throws -> [String: Any] {
         let candidate = folder.resolvingSymlinksInPath()
         let info = try listing(candidate)
         root = candidate
-        defaults.set(candidate.path, forKey: key)
+        if remember { defaults.set(candidate.path, forKey: key) }
         return info
     }
 
@@ -165,7 +163,7 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if smokeTest {
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("PersonalNotes-Smoke-\(UUID())", isDirectory: true)
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("WENotes-Smoke-\(UUID())", isDirectory: true)
             do {
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
                 smokeFolder = directory
@@ -173,7 +171,7 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
                 try "# CRLF\r\n\r\nMyanmar\r\n".write(to: directory.appendingPathComponent("Windows.md"), atomically: true, encoding: .utf8)
             } catch { finishSmoke(error.localizedDescription) }
         }
-        store = NotebookStore(testFolder: smokeFolder)
+        store = NotebookStore(restoreLastNotebook: !smokeTest)
         configureMenu()
         let config = WKWebViewConfiguration()
         if smokeTest {
@@ -194,7 +192,7 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered, defer: false
         )
-        window.title = "Personal Notes"
+        window.title = "WE Notes"
         window.minSize = NSSize(width: 760, height: 440)
         window.contentView = web
         window.delegate = self
@@ -208,7 +206,7 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
         let bar = NSMenu()
         let applicationItem = NSMenuItem()
         let applicationMenu = NSMenu()
-        applicationMenu.addItem(withTitle: "Quit Personal Notes", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        applicationMenu.addItem(withTitle: "Quit WE Notes", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         applicationItem.submenu = applicationMenu
         bar.addItem(applicationItem)
         let editItem = NSMenuItem()
@@ -239,7 +237,7 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
             } else {
                 NSApp.reply(toApplicationShouldTerminate: false)
                 let alert = NSAlert()
-                alert.messageText = "Personal Notes is still open"
+                alert.messageText = "WE Notes is still open"
                 alert.informativeText = "Check the status bar for any unsaved changes, then try closing the app again."
                 alert.beginSheetModal(for: self.window, completionHandler: nil)
             }
@@ -269,6 +267,11 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
             return
         }
         if action == "choose" {
+            if let smokeFolder {
+                do { reply(try store.choose(smokeFolder, remember: false), nil) }
+                catch { reply(nil, error.localizedDescription) }
+                return
+            }
             let panel = NSOpenPanel()
             panel.title = "Open Notebook Folder"
             panel.canChooseDirectories = true
@@ -320,7 +323,8 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
                 _ = try await web.callAsyncJavaScript(script, arguments: [:], in: nil, contentWorld: .page)
                 guard try store.read("Sample.md") == "# Sample\n\nမြန်မာ မြန်မာ\n",
                       try store.read("Windows.md") == "# CRLF\r\n\r\nMyanmar\r\n",
-                      try store.read("Work/New note.md").isEmpty else {
+                      try store.read("Work/New note.md").isEmpty,
+                      try store.read("First note.md").isEmpty else {
                     throw NoteError("Unexpected Markdown file contents.")
                 }
                 finishSmoke(nil)
@@ -334,7 +338,7 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
             FileHandle.standardError.write(Data("Smoke test failed: \(error)\n".utf8))
             exit(1)
         }
-        print("Smoke test passed: multi-cursor, Burmese text, preview, shortcuts, autosave, folder notes, search, and conflict protection")
+        print("Smoke test passed: first-launch New Note, multi-cursor, Burmese text, preview, shortcuts, autosave, folder notes, search, and conflict protection")
         exit(0)
     }
 }

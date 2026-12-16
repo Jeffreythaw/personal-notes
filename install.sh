@@ -7,13 +7,13 @@ if (( $# > 1 )); then
 fi
 
 if [[ $(uname -s) != Darwin ]]; then
-    print -u2 "Personal Notes requires macOS 13 or later."
+    print -u2 "WE Notes requires macOS 13 or later."
     exit 1
 fi
 
 macos_version=$(sw_vers -productVersion)
 if (( ${macos_version%%.*} < 13 )); then
-    print -u2 "Personal Notes requires macOS 13 or later."
+    print -u2 "WE Notes requires macOS 13 or later."
     exit 1
 fi
 
@@ -30,10 +30,10 @@ fi
 source_dir=${0:A:h}
 applications=${1:-"$HOME/Applications"}
 applications=${applications:A}
-installed="$applications/Personal Notes.app"
+installed="$applications/WE Notes.app"
 
 if [[ -e "$installed" || -L "$installed" ]]; then
-    print -u2 "Personal Notes.app already exists at $installed. Move that app aside before reinstalling."
+    print -u2 "WE Notes.app already exists at $installed. Move that app aside before reinstalling."
     exit 1
 fi
 
@@ -42,14 +42,14 @@ work=$(mktemp -d "$applications/.personal-notes-install.XXXXXXXX")
 trap '/usr/bin/find "$work" -depth -delete' EXIT
 
 /bin/zsh "$source_dir/build.sh" "$work"
-archives=("$work"/"Personal Notes "*.zip(N))
+archives=("$work"/"WE Notes "*.zip(N))
 if (( ${#archives} != 1 )); then
-    print -u2 "The local build did not produce a single Personal Notes archive."
+    print -u2 "The local build did not produce a single WE Notes archive."
     exit 1
 fi
 
 ditto -x -k "${archives[1]}" "$work"
-staged="$work/Personal Notes.app"
+staged="$work/WE Notes.app"
 codesign --verify --strict "$staged"
 
 # Reserve the final name without overwriting another installation.
