@@ -7,6 +7,8 @@ import { Compartment, EditorState, Prec } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import { languages } from "@codemirror/language-data";
 import MarkdownIt from "markdown-it";
+import { jsonPreview, sourcePreview } from "./code-preview";
+import { explainSessionStart } from "./hook-explanation";
 import { Minimap } from "./minimap";
 import { contactHighlights, convertCase, highlightStyle, titleCase, wrapParagraph } from "./editor-tools";
 
@@ -14,11 +16,17 @@ type TextEncoding = "utf8" | "utf8-bom" | "utf16-le" | "utf16-be";
 type Notebook = { name: string; files: string[] };
 type SearchMatch = { path: string; snippet: string };
 type OpenedFile = { path: string; text: string };
+type SyntaxMode = "Markdown" | "Plain Text" | LanguageDescription;
+type Explanation = { doc: EditorState["doc"]; status: string; text?: string; failed?: boolean };
 type Note = {
   id: string;
   label: string;
   path: string | null;
   state: EditorState;
+  syntaxOverride?: SyntaxMode;
+  appliedSyntax?: SyntaxMode;
+  previewSource?: boolean;
+  explanation?: Explanation;
   saved: string;
   savedEditorText: string;
   timer?: number;
@@ -29,7 +37,7 @@ type Note = {
   missing?: boolean;
 };
 type Choice = { label: string; hint?: string; run: () => void };
-type PickerMode = "files" | "commands" | "contents" | "reload";
+type PickerMode = "files" | "commands" | "contents" | "reload" | "syntax";
 
 declare global {
   interface Window {
@@ -63,6 +71,13 @@ const sidebarButton = element<HTMLButtonElement>("sidebar-toggle");
 const previewPane = element("preview-pane");
 const previewButton = element<HTMLButtonElement>("preview-toggle");
 const preview = element("preview");
+const previewScroll = element("preview-scroll");
+const previewLabel = element("preview-label");
+const previewSource = element<HTMLButtonElement>("preview-source");
+const explainButton = element<HTMLButtonElement>("explain-code");
+const explanationPanel = element("local-explanation");
+const explanationStatus = element("explain-status");
+const explanationContent = element("explain-content");
 const position = element("position");
 const format = element("file-format");
 const status = element("status");
@@ -75,6 +90,14 @@ const query = element<HTMLInputElement>("query");
 const matches = element("matches");
 const pickerHelp = element("picker-help");
 const createButton = element<HTMLButtonElement>("create-note");
+const markdownSyntax = markdown({ codeLanguages: languages });
+const csharpSyntax = LanguageDescription.matchLanguageName(languages, "C#", false);
+const cppSyntax = LanguageDescription.matchLanguageName(languages, "C++", false);
+const swiftSyntax = LanguageDescription.matchLanguageName(languages, "Swift", false);
+const pythonSyntax = LanguageDescription.matchLanguageName(languages, "Python", false);
+const jsonSyntax = LanguageDescription.matchLanguageName(languages, "JSON", false);
+const javascriptSyntax = LanguageDescription.matchLanguageName(languages, "JavaScript", false);
+const typescriptSyntax = LanguageDescription.matchLanguageName(languages, "TypeScript", false);
 const renderer = new MarkdownIt({ html: false });
 renderer.renderer.rules.image = (tokens, index) => renderer.utils.escapeHtml(tokens[index].content || "Image");
 
@@ -91,6 +114,7 @@ let opening = 0;
 let untitledCount = 0;
 const collapsedFolders = new Set<string>();
 let previewTimer: number | undefined;
+let explaining = false;
 
 const view = new EditorView({ parent: element("editor") });
 const minimap = new Minimap(element("minimap"), element<HTMLCanvasElement>("minimap-canvas"), element("minimap-viewport"), view);
@@ -145,55 +169,95 @@ function createState(text: string) {
       syntaxHighlighting(highlightStyle),
       contactHighlights,
       syntax.of([]),
-      EditorView.contentAttributes.of({ "aria-label": "Markdown source", spellcheck: "false" }),
+      EditorView.contentAttributes.of({ "aria-label": "Note editor", spellcheck: "false" }),
       EditorView.updateListener.of(update => {
         if (!active) return;
         active.state = update.state;
         showPosition();
         if (update.docChanged || update.geometryChanged || update.viewportChanged) minimap.refresh();
         if (!update.docChanged) return;
+        const note = active;
+        showExplanation();
+        if (note.path === null && note.syntaxOverride === undefined) {
+          // Reconfigure outside the current CodeMirror update.
+          queueMicrotask(() => configureSyntax(note));
+        }
         schedulePreview();
-        scheduleSave(active);
+        scheduleSave(note);
       }),
     ],
   });
 }
 
-function isMarkdown(path: string | null) {
-  return path === null || /\.(md|markdown|mkd|mdx)$/i.test(path);
+function syntaxFor(note: Note): SyntaxMode {
+  if (note.syntaxOverride !== undefined) return note.syntaxOverride;
+  if (note.path !== null) {
+    if (/\.(md|markdown|mkd|mdx)$/i.test(note.path)) return "Markdown";
+    return LanguageDescription.matchFilename(languages, note.path.split("/").at(-1)!) ?? "Plain Text";
+  }
+
+  const { doc } = note.state;
+  const prefix = doc.sliceString(0, Math.min(2048, doc.length));
+  const start = prefix.replace(/^(?:\s+|\/\/[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)+/, "");
+  const pythonSource = start.replace(/^(?:#[^\n]*(?:\n|$)|\s)+/, "");
+  if (swiftSyntax && (/^(?:import\s+[A-Z][\w.]*(?:\s*,\s*[A-Z][\w.]*)*|@main\b|@objc\b)/.test(start) ||
+      /^(?:import\s+[A-Z][\w.]*|@main\b)/m.test(prefix))) {
+    return swiftSyntax;
+  }
+  if (pythonSyntax && (/^#![^\r\n]*\bpython(?:[23](?:\.\d+)?)?(?=\s|$)/.test(start) ||
+      /^(?:from\s+[\w.]+\s+import\s+|import\s+[a-z_][\w.]*(?:\s*,\s*[a-z_][\w.]*)*|(?:async\s+)?def\s+\w+\s*\([^)]*\)\s*(?:->[^:\n]+)?:|class\s+\w+(?:\([^)]*\))?:)/.test(pythonSource))) {
+    return pythonSyntax;
+  }
+  if (csharpSyntax && /^(?:(?:global\s+)?using\s+[\w.]+\s*;|namespace\s+[\w.]+\s*;|\[(?:assembly|module):|(?:public|internal|private|protected|static|partial|sealed|abstract|readonly|required|async|unsafe|file)\s+(?:(?:public|internal|private|protected|static|partial|sealed|abstract|readonly|required|async|unsafe|file|new|virtual|override|extern)\s+)*(?:class|struct|interface|enum|record|void|int|string|bool|byte|char|decimal|double|float|long|object|short|Task(?:<[^>\n]+>)?|[A-Z][\w.]*)\b)/.test(start)) {
+    return csharpSyntax;
+  }
+  if (cppSyntax && /^(?:#\s*include\s*<(?:iostream|vector|string|algorithm|memory|optional|map|array|cstdint)>\s|using\s+namespace\s+std\s*;|std::\w+)/.test(start)) {
+    return cppSyntax;
+  }
+  if (jsonSyntax && /^(?:\{\s*(?:"|\})|\[\s*(?:\{|\[|"|\]|-?\d|true\b|false\b|null\b))/.test(start)) return jsonSyntax;
+  if (/^(?:(?:export|default|async)\s+)*(?:(?:const|let|var)\s+[$\w]+\s*(?:=|:\s*[$\w])|function\s+[$\w]+\s*\(|class\s+[$\w]+[^{\n]*\{|interface\s+[$\w]+[^{\n]*\{|type\s+[$\w]+\s*=)/.test(start)) {
+    const typed = /^(?:(?:export|default)\s+)*(?:interface|type)\s/.test(start) ||
+      /(?:\(|,|\b(?:const|let|var)\s)\s*[$\w]+\s*\??:\s*(?:string|number|boolean|unknown|never|void|any|[A-Z][$\w]*)\b/.test(start);
+    return (typed ? typescriptSyntax : javascriptSyntax) ?? "Markdown";
+  }
+  return "Markdown";
 }
 
-function languageFor(path: string | null) {
-  if (isMarkdown(path)) return undefined;
-  return LanguageDescription.matchFilename(languages, path!.split("/").at(-1)!);
+function showSyntax() {
+  const mode = active?.appliedSyntax;
+  format.textContent = typeof mode === "string" ? mode : mode?.name ?? "";
 }
 
 function configureSyntax(note: Note) {
-  const path = note.path;
+  const mode = syntaxFor(note);
+  if (note.appliedSyntax === mode) return;
+  note.appliedSyntax = mode;
   const apply = (extension: ReturnType<typeof markdown> | []) => {
-    if (path !== note.path) return;
+    if (note.appliedSyntax !== mode) return;
     const effects = syntax.reconfigure(extension);
     if (note === active) view.dispatch({ effects });
     else note.state = note.state.update({ effects }).state;
+    if (note === active) schedulePreview();
   };
-  if (isMarkdown(path)) {
-    apply(markdown({ codeLanguages: languages }));
-  } else {
-    apply([]);
-    void languageFor(path)?.load().then(apply).catch(() => {});
+  apply(mode === "Markdown" ? markdownSyntax : mode === "Plain Text" ? [] : mode.support ?? []);
+  if (typeof mode !== "string" && !mode.support) {
+    void mode.load().then(apply).catch(error => {
+      if (note === active && note.appliedSyntax === mode) problem(error);
+    });
+  }
+  if (note === active) {
+    showSyntax();
+    updatePreview();
   }
 }
 
-function supportsPreview() {
-  return active === undefined || isMarkdown(active.path);
-}
-
 function updatePreview() {
-  const visible = previewVisible && supportsPreview();
+  const visible = previewVisible && active !== undefined;
   previewPane.hidden = !visible;
   panes.classList.toggle("editor-only", !visible);
-  previewButton.disabled = !supportsPreview();
+  previewButton.disabled = !active;
   previewButton.setAttribute("aria-pressed", String(visible));
+  showExplanation();
   schedulePreview(true);
 }
 
@@ -235,7 +299,22 @@ function showPosition() {
 function schedulePreview(immediate = false) {
   window.clearTimeout(previewTimer);
   if (!active || previewPane.hidden) return;
-  const render = () => { preview.innerHTML = renderer.render(view.state.doc.toString()); };
+  const render = () => {
+    const note = active;
+    if (!note || previewPane.hidden) return;
+    const mode = note.appliedSyntax;
+    const isJSON = mode === jsonSyntax && mode !== undefined;
+    previewSource.hidden = !isJSON;
+    previewSource.setAttribute("aria-pressed", String(isJSON && Boolean(note.previewSource)));
+    previewLabel.textContent = isJSON ? "JSON Preview" : typeof mode === "object" ? mode.name + " Preview" : "Preview";
+    if (mode === undefined || mode === "Markdown") {
+      preview.innerHTML = renderer.render(note.state.doc.toString());
+    } else if (isJSON && !note.previewSource && note.state.doc.length <= 150_000) {
+      preview.replaceChildren(jsonPreview(note.state.doc.toString()));
+    } else {
+      preview.replaceChildren(sourcePreview(note.state));
+    }
+  };
   if (immediate) render();
   else previewTimer = window.setTimeout(render, 100);
 }
@@ -252,12 +331,65 @@ function toggleSidebar() {
 }
 
 function togglePreview() {
-  if (!supportsPreview()) {
-    report("Preview is available for Markdown notes.");
-    return;
-  }
+  if (!active) return;
   previewVisible = !previewVisible;
   updatePreview();
+}
+
+function showExplanation() {
+  const result = active?.explanation;
+  const visible = result !== undefined && result.doc === active?.state.doc;
+  explanationPanel.hidden = !visible;
+  explainButton.disabled = explaining || !active?.state.doc.length;
+  explanationStatus.textContent = visible ? result.status : "";
+  explanationStatus.dataset.error = String(visible && Boolean(result.failed));
+  explanationContent.textContent = visible ? result.text ?? "" : "";
+}
+
+async function explainCode() {
+  const note = active;
+  if (!note || explaining) return;
+  const { doc, selection } = note.state;
+  const { from, to, empty } = selection.main;
+  const first = empty ? 0 : from;
+  const last = empty ? doc.length : to;
+  const source = last - first <= 12_000 ? doc.sliceString(first, last) : "";
+  if (!source.trim() || new TextEncoder().encode(source).length > 12_000) {
+    note.explanation = { doc, status: "Select a code excerpt of up to 12 KB to explain.", failed: true };
+    previewVisible = true;
+    updatePreview();
+    return;
+  }
+  const scope = empty ? "Whole note" : "Selection";
+  const walkthrough = explainSessionStart(source);
+  if (walkthrough) {
+    note.explanation = { doc, text: walkthrough, status: "Codex hook walkthrough · မြန်မာ · " + scope };
+    previewVisible = true;
+    updatePreview();
+    explanationPanel.scrollIntoView({ block: "nearest" });
+    return;
+  }
+  explaining = true;
+  note.explanation = { doc, status: "Ollama is explaining " + (empty ? "this note…" : "the selection…") };
+  previewVisible = true;
+  updatePreview();
+  explanationPanel.scrollIntoView({ block: "nearest" });
+  try {
+    const result = await native<{ text: string; model: string }>("explainCode", {
+      source,
+      syntax: format.textContent,
+      firstLine: doc.lineAt(first).number,
+    });
+    note.explanation = { doc, text: result.text, status: "Ollama · " + result.model + " · မြန်မာ · " + scope };
+  } catch (error) {
+    note.explanation = { doc, status: error instanceof Error ? error.message : String(error), failed: true };
+  } finally {
+    explaining = false;
+    showExplanation();
+    if (note === active && !explanationPanel.hidden && !previewPane.hidden) {
+      explanationPanel.scrollIntoView({ block: "nearest" });
+    }
+  }
 }
 
 function noteText(note: Note) {
@@ -308,7 +440,9 @@ async function saveActiveNote(saveAs = false, encoding?: TextEncoding) {
   const text = noteText(note);
   try {
     await note.saving?.catch(() => {});
-    const name = note.path?.split("/").at(-1) ?? note.label + ".md";
+    const mode = syntaxFor(note);
+    const extension = typeof mode === "string" ? mode === "Plain Text" ? "txt" : "md" : mode.extensions[0] ?? "txt";
+    const name = note.path?.split("/").at(-1) ?? note.label + "." + extension;
     const result = await native<{ path: string; notebook: Notebook } | null>(
       "saveNew", { name, text, ...(encoding ? { encoding } : {}) },
     );
@@ -373,12 +507,10 @@ function showNote(note?: Note) {
     report(note.path === null
       ? "Untitled note · ⌘S to save"
       : noteText(note) === note.savedEditorText ? note.path : `Unsaved changes · ${note.path}`);
-    preview.scrollTop = 0;
+    previewScroll.scrollTop = 0;
     view.focus();
   }
-  format.textContent = note
-    ? isMarkdown(note.path) ? "Markdown" : languageFor(note.path)?.name ?? "Plain Text"
-    : "";
+  showSyntax();
   updatePreview();
   updateMinimap();
   showPosition();
@@ -597,6 +729,7 @@ async function reloadNote() {
     await note.saving?.catch(() => {});
     const text = await native<string>("read", { path: note.path });
     note.state = createState(text);
+    note.appliedSyntax = undefined;
     note.saved = text;
     note.savedEditorText = note.state.sliceDoc();
     note.diskConflict = undefined;
@@ -722,9 +855,11 @@ const commands: Choice[] = [
   { label: "Go to Line", hint: "⌘G", run: () => { if (active) gotoLine(view); } },
   { label: "Toggle Notebook Sidebar", hint: "⌘\\", run: toggleSidebar },
   { label: "Toggle Minimap", run: toggleMinimap },
+  { label: "Explain with Local AI", run: () => { void explainCode(); } },
   { label: "Toggle Preview", hint: "⌘⇧V", run: togglePreview },
   { label: "Save Note", hint: "⌘S", run: () => { void saveActiveNote(); } },
   { label: "Save As", hint: "⌘⇧S", run: () => { void saveActiveNote(true); } },
+  { label: "Choose Syntax…", run: () => showPicker("syntax") },
   { label: "Toggle Word Wrap", run: toggleWrap },
   { label: "Wrap Paragraph at 80 Columns", run: () => { if (active) wrapCurrentParagraph(); } },
   { label: "Convert to Uppercase", run: () => { if (active) changeCase(text => text.toUpperCase()); } },
@@ -805,7 +940,7 @@ function updatePicker() {
     }, 160);
     return;
   }
-  const options = mode === "commands" ? commands : (notebook?.files ?? []).map(path => ({
+  const options = mode === "commands" ? commands : mode === "syntax" ? syntaxChoices() : (notebook?.files ?? []).map(path => ({
     label: path, run: () => { void openNote(path); },
   }));
   const results = options.map(option => ({ option, score: fuzzyScore(option.label, input) }))
@@ -817,12 +952,27 @@ function updatePicker() {
   pickerHelp.textContent = results.length ? "↑ ↓ to move · Return to select" : "No matches";
 }
 
+function syntaxChoices(): Choice[] {
+  const note = active;
+  if (!note) return [];
+  const modes = [undefined, "Markdown", "Plain Text", ...languages.filter(language => language.name !== "Markdown")] as const;
+  return modes.map(mode => ({
+    label: mode === undefined ? "Automatic" : typeof mode === "string" ? mode : mode.name,
+    hint: mode === note.syntaxOverride ? "Current" : undefined,
+    run: () => {
+      note.syntaxOverride = mode;
+      configureSyntax(note);
+      view.focus();
+    },
+  }));
+}
+
 function showPicker(nextMode: PickerMode) {
-  if (switching || (!notebook && nextMode !== "commands")) return;
+  if (switching || (nextMode === "syntax" ? !active : !notebook && nextMode !== "commands")) return;
   mode = nextMode;
   pickerLabel.textContent = {
     files: "Quick Open", commands: "Command Palette", contents: "Search All Notes",
-    reload: "Reload Note from Disk",
+    reload: "Reload Note from Disk", syntax: "Choose Syntax",
   }[mode];
   createButton.hidden = mode !== "reload";
   createButton.disabled = false;
@@ -871,6 +1021,12 @@ newButton.addEventListener("click", requestNewNote);
 quickButton.addEventListener("click", () => showPicker("files"));
 sidebarButton.addEventListener("click", toggleSidebar);
 previewButton.addEventListener("click", togglePreview);
+previewSource.addEventListener("click", () => {
+  if (!active) return;
+  active.previewSource = !active.previewSource;
+  schedulePreview(true);
+});
+explainButton.addEventListener("click", () => { void explainCode(); });
 folderButton.addEventListener("click", () => { void chooseNotebook(); });
 element("empty-action").addEventListener("click", requestNewNote);
 
@@ -887,7 +1043,7 @@ function changeCase(transform: (text: string) => string) {
 }
 
 function wrapCurrentParagraph() {
-  if (active?.path && languageFor(active.path)) {
+  if (typeof active?.appliedSyntax === "object") {
     report("Wrap Paragraph is available for prose in Markdown and plain text.");
     return;
   }
@@ -927,6 +1083,8 @@ const menuCommands: Record<string, () => void> = {
   sidebar: toggleSidebar,
   preview: togglePreview,
   minimap: toggleMinimap,
+  explainCode: () => { void explainCode(); },
+  syntax: () => showPicker("syntax"),
   wrap: toggleWrap,
   wrapParagraph: () => { if (active) wrapCurrentParagraph(); },
   uppercase: () => { if (active) changeCase(text => text.toUpperCase()); },

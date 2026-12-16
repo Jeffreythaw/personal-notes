@@ -478,9 +478,10 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
 
         let viewMenu = menu("View")
         command(viewMenu, "Toggle Notebook Sidebar", "sidebar", "\\")
-        command(viewMenu, "Toggle Markdown Preview", "preview", "v", modifiers: [.command, .shift])
+        command(viewMenu, "Toggle Preview", "preview", "v", modifiers: [.command, .shift])
         command(viewMenu, "Show Minimap", "minimap")
         minimapMenuItem = viewMenu.items.last
+        command(viewMenu, "Choose Syntax…", "syntax")
         command(viewMenu, "Toggle Word Wrap", "wrap")
         viewMenu.addItem(.separator())
         viewMenu.addItem(withTitle: "Toggle Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
@@ -493,6 +494,7 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
         command(go, "Next Tab", "nextTab", "]", modifiers: [.command, .shift])
 
         let tools = menu("Tools")
+        command(tools, "Explain with Local AI", "explainCode")
         command(tools, "Command Palette…", "palette", "p", modifiers: [.command, .shift])
         let notebook = menu("Notebook")
         command(notebook, "Open Folder…", "openNotebook")
@@ -672,6 +674,36 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
                 guard let visible = body["visible"] as? Bool else { throw NoteError("Missing minimap visibility.") }
                 minimapMenuItem?.title = visible ? "Hide Minimap" : "Show Minimap"
                 reply(NSNull(), nil)
+            case "explainCode":
+                let source = try string("source")
+                let syntax = String(try string("syntax").prefix(100))
+                guard let firstLine = body["firstLine"] as? Int, (1...Int(Int32.max)).contains(firstLine) else {
+                    throw NoteError("Invalid starting line.")
+                }
+                if smokeTest && !CommandLine.arguments.contains("--smoke-local-ai") {
+                    let example: String
+                    switch syntax {
+                    case "Python":
+                        example = "scan_and_index က index ပြန်ဆောက်ပြီး sync ပေးရင် detect_and_sync ကို ခေါ်ပါတယ်။"
+                    case "C#":
+                        example = "Total က prices ထဲက 0 ထက်ကြီးတဲ့ တန်ဖိုးတွေကိုပဲ စုပေါင်းပါတယ်။"
+                    case "C++":
+                        example = "values ထဲက ကိန်းတွေကို total ထဲ ပေါင်းပြီး std::cout နဲ့ ထုတ်ပြပါတယ်။"
+                    case "Swift":
+                        example = "ဘာလုပ်တာလဲ\nArithmeticSuggestionTests က အင်္ဂလိပ်နဲ့ မြန်မာဂဏန်း တွက်ချက်မှုတွေကို စစ်တဲ့ headless test ဖြစ်ပါတယ်။\n\nဘယ်လိုအလုပ်လုပ်တာလဲ\nစာကြောင်း 6 · check က PASS/FAIL မှတ်ပြီး မအောင်မြင်ရင် fails ကို တက်စေပါတယ်။\n\nစာကြောင်း 12 · ၁၂+၇ လို မြန်မာဂဏန်းတွေ အပါအဝင် မှန်ကန်တဲ့ ညီမျှခြင်းတွေကို စစ်ပါတယ်။\n\nစာကြောင်း 16 · reject incomplete က မပြည့်သေးတဲ့ input ကို ArithmeticSuggestion မပေးအောင် ငြင်းပါတယ်။\n\nစာကြောင်း 18 · fails ရှိရင် exit(1) လုပ်ပြီး မရှိရင် passed လို့ ပရင့်ပါတယ်။"
+                    default:
+                        example = "double က value ကို 2 နဲ့ မြှောက်ထားတဲ့ ရလဒ်ကို ပြန်ပေးပါတယ်။"
+                    }
+                    reply(["text": example, "model": LocalAI.model], nil)
+                    return
+                }
+                Task { @MainActor in
+                    do {
+                        let text = try await LocalAI().explain(source, syntax: syntax, firstLine: firstLine)
+                        reply(["text": text, "model": LocalAI.model], nil)
+                    }
+                    catch { reply(nil, error.localizedDescription) }
+                }
             case "read":
                 reply(try store.read(string("path")), nil)
             case "save":
@@ -792,15 +824,18 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
             FileHandle.standardError.write(Data("Smoke test failed: \(error)\n".utf8))
             exit(1)
         }
-        print("Smoke test passed: minimap navigation, pinned tab bar, contact and syntax colors, paragraph wrap, case conversion, export encoding, native menus, file opening, encodings, Save As, compact layout, sidebar and preview toggles, write before saving, cancel first save, multi-cursor, Burmese text, preview, shortcuts, autosave, folder notes, search, disk watching, and conflict protection")
+        print("Smoke test passed: Burmese Python, JavaScript, C# and C++ explanations, Python Paste Preview, Burmese hook walkthrough, JSON tree, code preview, live IDE syntax and syntax picker, minimap navigation, pinned tab bar, contact and syntax colors, paragraph wrap, case conversion, export encoding, native menus, file opening, encodings, Save As, compact layout, sidebar and preview toggles, write before saving, cancel first save, multi-cursor, Burmese text, preview, shortcuts, autosave, folder notes, search, disk watching, and conflict protection")
         exit(0)
     }
 }
 
-MainActor.assumeIsolated {
-    let app = NSApplication.shared
-    let delegate = NotesApp()
-    app.setActivationPolicy(.regular)
-    app.delegate = delegate
-    withExtendedLifetime(delegate) { app.run() }
+@main
+struct WENotesMain {
+    @MainActor static func main() {
+        let app = NSApplication.shared
+        let delegate = NotesApp()
+        app.setActivationPolicy(.regular)
+        app.delegate = delegate
+        withExtendedLifetime(delegate) { app.run() }
+    }
 }

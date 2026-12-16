@@ -29,12 +29,25 @@
     <section class="document" aria-label="Document">
       <div id="empty"><h1 id="empty-title">No note open</h1><p id="empty-detail">Write a note now, then choose where to save it.</p><button id="empty-action" class="accent">New Note</button></div>
       <div id="panes" class="editor-only" hidden>
-        <section class="pane editor-pane" aria-label="Markdown editor">
+        <section class="pane editor-pane" aria-label="Note editor">
           <div id="editor"></div>
         </section>
-        <section class="pane" id="preview-pane" aria-label="Markdown preview" hidden>
-          <header class="pane-label">Preview</header>
-          <article id="preview"></article>
+        <section class="pane" id="preview-pane" aria-label="Document preview" hidden>
+          <header class="pane-label">
+            <span id="preview-label">Preview</span>
+            <div id="preview-actions">
+              <button id="preview-source" type="button" aria-pressed="false" hidden>Source</button>
+              <button id="explain-code" type="button" title="Explain the selection or the current note with Ollama">Explain with Local AI</button>
+            </div>
+          </header>
+          <div id="preview-scroll">
+            <article id="preview"></article>
+            <section id="local-explanation" hidden aria-label="Code explanation">
+              <h2>Code explanation</h2>
+              <p id="explain-status" role="status"></p>
+              <div id="explain-content"></div>
+            </section>
+          </div>
         </section>
         <div id="minimap" role="slider" tabindex="0" aria-label="Document minimap"
              aria-orientation="vertical" aria-valuemin="1" aria-valuemax="1" aria-valuenow="1" hidden>

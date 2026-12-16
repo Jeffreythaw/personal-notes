@@ -98,7 +98,7 @@ if (!document.querySelector('#status').textContent.includes('File.pdf')) throw n
 const jsonTab = [...document.querySelectorAll('.tab-title')].find(tab => tab.textContent === 'Settings.json');
 jsonTab.click();
 await wait(() => document.querySelector('#file-format').textContent === 'JSON');
-if (!document.querySelector('#preview-pane').hidden) throw new Error('JSON opened a Markdown preview');
+await wait(() => !previewPane.hidden && document.querySelector(".json-preview .json-value")?.textContent === "enabled true");
 if (!await menu('sidebar')) throw new Error('View menu did not invoke sidebar');
 await wait(() => !document.querySelector('#notebook-sidebar').hidden);
 if (!await menu('sidebar')) throw new Error('View menu did not invoke sidebar again');
@@ -173,6 +173,171 @@ await wait(() => editorShowsLine(230));
 if (!await menu('minimap')) throw new Error('View menu could not hide the minimap');
 await wait(() => minimap.hidden && !document.querySelector('#panes').classList.contains('with-minimap'));
 if (await minimapMenuTitle() !== 'Show Minimap') throw new Error('View menu did not reset the minimap label');
+
+const hasToken = (kind, text) => Array.from(document.querySelectorAll('#editor .syntax-' + kind))
+  .some(token => token.textContent.includes(text));
+const ticks = String.fromCharCode(96);
+patchEditor.setText('// Greeting\nconst greet = (name: string) => {\n  return ' +
+  ticks + 'Hello, \x24{name}!' + ticks + ';\n};');
+patchEditor.moveToLine(1);
+await wait(() => document.querySelector('#file-format').textContent === 'TypeScript' &&
+  hasToken('comment', '// Greeting') && hasToken('keyword', 'const') &&
+  hasToken('definition', 'greet') && hasToken('type', 'string') &&
+  hasToken('keyword', 'return') && hasToken('string', 'Hello, '));
+
+const chooseSyntax = async name => {
+  if (!await menu('syntax')) throw new Error('Missing Choose Syntax in the native View menu');
+  await wait(() => document.querySelector('#picker').open);
+  const choice = Array.from(document.querySelectorAll('#matches .match'))
+    .find(button => button.querySelector('span').textContent === name);
+  if (!choice) throw new Error('Missing syntax choice ' + name);
+  choice.click();
+};
+await chooseSyntax('Plain Text');
+await wait(() => document.querySelector('#file-format').textContent === 'Plain Text' && !hasToken('keyword', 'const'));
+await chooseSyntax('Automatic');
+await wait(() => document.querySelector('#file-format').textContent === 'TypeScript' && hasToken('definition', 'greet'));
+
+patchEditor.setText('{\n  "events": [{"action": "write a message", "timeout": 5}]\n}');
+await wait(() => document.querySelector('#file-format').textContent === 'JSON' &&
+  document.querySelector('#preview-label').textContent === 'JSON Preview' &&
+  document.querySelector('.json-preview .syntax-literal')?.textContent === '5');
+const branch = document.querySelector('.json-preview details');
+branch.querySelector('summary').click();
+if (branch.open) throw new Error('JSON groups cannot be collapsed');
+document.querySelector('#preview-source').click();
+await wait(() => document.querySelector('#preview pre')?.textContent.includes('\n  "events"'));
+document.querySelector('#preview-source').click();
+await wait(() => document.querySelector('.json-preview'));
+
+const hookFixture = {
+  hooks: {
+    SessionStart: [
+      {
+        matcher: "startup|resume|clear|compact",
+        hooks: [{ type: "command", command: "example-context --event start", timeout: 5, statusMessage: "Loading workspace context" }],
+      },
+    ],
+  },
+};
+patchEditor.setText(JSON.stringify(hookFixture, null, 2));
+if (!await menu('explainCode')) throw new Error('Missing Explain with Local AI in Tools');
+await wait(() => document.querySelector('#explain-status').textContent.startsWith('Codex hook walkthrough'));
+const hookExplanation = document.querySelector('#explain-content').textContent;
+for (const fact of ['session အသစ် စချိန်', 'session အဟောင်းကို ပြန်ဆက်ချိန်', 'context ရှင်းပြီး ပြန်စချိန်',
+    'စကားဝိုင်းကို အတိုချုံ့ပြီး ဆက်ချိန်', 'example-context --event start', '5 စက္ကန့်', 'Loading workspace context']) {
+  if (!hookExplanation.includes(fact)) throw new Error('Hook explanation is missing: ' + fact);
+}
+if (!document.querySelector('#explain-status').textContent.startsWith('Codex hook walkthrough')) {
+  throw new Error('Hook explanation must come from the parsed fields');
+}
+
+const runLiveExplanation = async syntax => {
+  await wait(() => document.querySelector('#local-explanation').hidden &&
+    document.querySelector('#file-format').textContent === syntax);
+  if (!await menu('explainCode')) throw new Error('Missing Explain with Local AI in Tools');
+  const aiDeadline = Date.now() + 122000;
+  const content = document.querySelector('#explain-content');
+  const status = document.querySelector('#explain-status');
+  while (!content.textContent && status.dataset.error !== 'true' && Date.now() < aiDeadline) {
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  if (!status.textContent.includes('မြန်မာ') || !/[\u1000-\u109f]/.test(content.textContent)) {
+    throw new Error('Expected a Burmese explanation. ' + status.textContent);
+  }
+  return content.textContent;
+};
+
+patchEditor.setText('function double(value) {\n  return value * 2;\n}');
+const jsExplanation = await runLiveExplanation('JavaScript');
+if (!jsExplanation.includes('value') || !/မြှောက်|နှစ်ဆ/.test(jsExplanation)) {
+  throw new Error('Expected the explanation to describe doubling value: ' + jsExplanation);
+}
+
+patchEditor.setText([
+  '#!/usr/bin/env python3',
+  '"""Example inventory."""',
+  'from pathlib import Path',
+  'import sys',
+  '',
+  'def scan_and_index(root):',
+  "    return [p.stat().st_size for p in root.rglob('*') if p.is_file()]",
+  '',
+  'def detect_and_sync(root):',
+  "    return {'sizes': scan_and_index(root)}",
+  '',
+  "if __name__ == '__main__':",
+  "    root = Path('sample')",
+  "    if len(sys.argv) > 1 and sys.argv[1] == 'sync':",
+  '        print(detect_and_sync(root))',
+  '    else:',
+  '        print(scan_and_index(root))',
+].join('\n'));
+const pythonExplanation = await runLiveExplanation('Python');
+if (!['scan_and_index', 'detect_and_sync', 'sync'].every(fact => pythonExplanation.includes(fact))) {
+  throw new Error('Expected both Python modes to be explained: ' + pythonExplanation);
+}
+await wait(() => document.querySelector('#preview-label').textContent === 'Python Preview' &&
+  document.querySelector('#preview pre code')?.textContent.includes("if __name__ == '__main__':") &&
+  document.querySelector('#preview .syntax-keyword'));
+
+patchEditor.setText([
+  'using System.Linq;',
+  '',
+  'static int Total(int[] prices) => prices.Where(price => price > 0).Sum();',
+].join('\n'));
+const csharpExplanation = await runLiveExplanation('C#');
+if (!csharpExplanation.includes('prices') || !/0|သုည|positive|Where|filter|ကြီး/.test(csharpExplanation) || !/ပေါင်း/.test(csharpExplanation)) {
+  throw new Error('Expected the C# sum of positive values: ' + csharpExplanation);
+}
+
+patchEditor.setText([
+  '#include <iostream>',
+  '#include <vector>',
+  'int main() {',
+  '    std::vector<int> values{2, 3, 5};',
+  '    int total = 0;',
+  '    for (int value : values) total += value;',
+  '    std::cout << total;',
+  '}',
+].join('\n'));
+const cppExplanation = await runLiveExplanation('C++');
+if (!cppExplanation.includes('total') || !cppExplanation.includes('std::cout') || !/ပေါင်း/.test(cppExplanation)) {
+  throw new Error('Expected the C++ sum and output: ' + cppExplanation);
+}
+
+patchEditor.setText([
+  'import Foundation',
+  '',
+  '/// Headless arithmetic suggestion checks.',
+  '@main struct ArithmeticSuggestionTests {',
+  '    static func main() {',
+  '        var fails = 0',
+  '        func check(_ name: String, _ ok: Bool) {',
+  '            if !ok { fails += 1 }',
+  '        }',
+  '        for (input, answer) in [("12+7=", "19"), ("၁၂+၇=", "၁၉")] {',
+  '            let titles = ArithmeticSuggestion(at: HostContext(document: UUID(), before: input, after: "", selection: nil))?.completions.map(\\.title) ?? []',
+  '            check("arith \\(input)", titles == [input + answer, answer])',
+  '        }',
+  '        check("reject incomplete", ArithmeticSuggestion(at: HostContext(document: UUID(), before: "12+7", after: "", selection: nil)) == nil)',
+  '        if fails > 0 { exit(1) }',
+  '        print("passed")',
+  '    }',
+  '}',
+].join('\n'));
+await wait(() => document.querySelector('#file-format').textContent === 'Swift');
+const swiftExplanation = await runLiveExplanation('Swift');
+if (!['check', 'reject', 'fails'].every(fact => swiftExplanation.includes(fact))) {
+  throw new Error('Expected a deeper Swift test-suite explanation: ' + swiftExplanation);
+}
+if ((swiftExplanation.match(/စာကြောင်း/g) || []).length < 3) {
+  throw new Error('Expected more walkthrough steps for the Swift suite: ' + swiftExplanation);
+}
+
+patchEditor.setText('{"events":');
+await wait(() => document.querySelector('.json-preview .preview-caption')?.textContent.includes('invalid') &&
+  document.querySelector('#local-explanation').hidden);
 
 const fence = String.fromCharCode(96).repeat(3);
 patchEditor.setText('# Heading\n\nhttps://example.com/path notes@example.org +65 9123 4567\n\n' +
