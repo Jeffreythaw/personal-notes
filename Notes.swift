@@ -12,6 +12,14 @@ final class NotebookStore {
     private let defaults = UserDefaults.standard
     private let key = "NotebookFolder"
     private(set) var root: URL?
+    private var openedFiles: [String: URL] = [:]
+    private static let textExtensions: Set<String> = [
+        "md", "markdown", "txt", "text", "log", "csv", "tsv", "json", "jsonl", "yaml", "yml",
+        "toml", "ini", "conf", "cfg", "xml", "html", "htm", "css", "js", "jsx", "mjs", "ts", "tsx",
+        "py", "sql", "sh", "bash", "zsh", "ps1", "c", "h", "cpp", "hpp", "cs", "java", "swift",
+        "rs", "go", "rb", "php", "kt", "vue", "svelte", "scss", "less", "r", "lua", "rst"
+    ]
+
 
     init(restoreLastNotebook: Bool) {
         if restoreLastNotebook, let path = defaults.string(forKey: key), files.fileExists(atPath: path) {
@@ -51,7 +59,7 @@ final class NotebookStore {
                 entries.skipDescendants()
                 continue
             }
-            if values?.isRegularFile == true, url.pathExtension.lowercased() == "md" {
+            if values?.isRegularFile == true, Self.textExtensions.contains(url.pathExtension.lowercased()) {
                 let resolved = url.resolvingSymlinksInPath().path
                 if resolved.hasPrefix(prefix) { results.append(String(resolved.dropFirst(prefix.count))) }
             }
@@ -62,11 +70,11 @@ final class NotebookStore {
     private func noteURL(_ path: String, in folder: URL? = nil) throws -> URL {
         guard var url = folder ?? root else { throw NoteError("Open a notebook folder first.") }
         let components = path.components(separatedBy: "/")
-        guard path.lowercased().hasSuffix(".md"), components.allSatisfy({
+        guard components.allSatisfy({
             !$0.isEmpty && !$0.hasPrefix(".") && !$0.contains("\\") && !$0.contains(":")
                 && !$0.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
         }) else {
-            throw NoteError("Use a note name or a folder path such as Work/Meeting notes.md.")
+            throw NoteError("This filename is not supported.")
         }
         for (index, part) in components.enumerated() {
             let isFolder = index < components.count - 1
@@ -78,46 +86,87 @@ final class NotebookStore {
         return url
     }
 
-    func read(_ path: String) throws -> String { try readFile(noteURL(path)) }
+    private func documentURL(_ path: String) throws -> URL {
+        if let url = openedFiles[path] { return url }
+        return try noteURL(path)
+    }
 
-    private func readFile(_ url: URL) throws -> String {
-        guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
-            throw NoteError("This note is not a regular file.")
+    private func documentKey(_ url: URL, folder: URL?) throws -> String {
+        if let folder {
+            let prefix = folder.path == "/" ? "/" : folder.path + "/"
+            if url.path.hasPrefix(prefix) {
+                let relative = String(url.path.dropFirst(prefix.count))
+                if let verified = try? noteURL(relative, in: folder), verified.path == url.path {
+                    return relative
+                }
+            }
+        }
+        let key = "file:" + url.path
+        openedFiles[key] = url
+        return key
+    }
+
+    func openFile(_ location: URL) throws -> [String: String] {
+        let url = location.resolvingSymlinksInPath()
+        let text = try readFile(url).text
+        let path = try documentKey(url, folder: root)
+        return ["path": path, "text": text]
+    }
+
+    func read(_ path: String) throws -> String { try readFile(documentURL(path)).text }
+
+    private func readFile(_ url: URL) throws -> (text: String, encoding: String.Encoding, bom: [UInt8]) {
+        guard try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]).isRegularFile == true,
+              (try? files.destinationOfSymbolicLink(atPath: url.path)) == nil,
+              url.path == url.resolvingSymlinksInPath().path else {
+            throw NoteError("This file is unavailable or its location has changed.")
+        }
+        if let type = UTType(filenameExtension: url.pathExtension),
+           [.pdf, .image, .audiovisualContent, .archive, .spreadsheet, .presentation, .rtf].contains(where: { type.conforms(to: $0) }) {
+            throw NoteError("WE Notes opens text and source files. This file needs a document or media viewer.")
         }
         let data = try Data(contentsOf: url)
-        guard let text = String(data: data, encoding: .utf8) else {
-            throw NoteError("This note is not UTF-8 Markdown.")
+        let markers: [([UInt8], String.Encoding)] = [
+            ([0xEF, 0xBB, 0xBF], .utf8), ([0xFF, 0xFE], .utf16LittleEndian), ([0xFE, 0xFF], .utf16BigEndian)
+        ]
+        let (bom, encoding) = markers.first { data.starts(with: $0.0) } ?? ([], .utf8)
+        guard let text = String(data: data.dropFirst(bom.count), encoding: encoding),
+              !text.unicodeScalars.contains(where: {
+                  $0.value < 32 && ![9, 10, 12, 13].contains($0.value)
+              }) else {
+            throw NoteError("This file is not UTF-8 or UTF-16 text.")
         }
-        return text
+        return (text, encoding, bom)
     }
 
     func save(_ path: String, expected: String, text: String) throws {
-        let url = try noteURL(path)
+        let url = try documentURL(path)
         let current = try readFile(url)
-        guard current.utf8.elementsEqual(expected.utf8) else {
-            throw NoteError("The file changed on disk: \(path). Copy your edits into a new note to preserve both versions.")
+        guard current.text.utf8.elementsEqual(expected.utf8) else {
+            throw NoteError("The file changed on disk: \(url.lastPathComponent). Use Save As to keep both versions.")
         }
-        try Data(text.utf8).write(to: url, options: .atomic)
+        guard let data = text.data(using: current.encoding) else { throw NoteError("Could not encode the text.") }
+        try (Data(current.bom) + data).write(to: url, options: .atomic)
     }
 
     func saveNew(_ destination: URL, text: String, remember: Bool = true) throws -> [String: Any] {
         let parent = destination.deletingLastPathComponent().resolvingSymlinksInPath()
-        let folder = root ?? parent
-        let prefix = folder.path == "/" ? "/" : folder.path + "/"
-        let parentPath = parent.path
-        guard parentPath == folder.path || parentPath.hasPrefix(prefix) else {
-            throw NoteError("Choose a location in the current notebook folder.")
-        }
         let basename = destination.lastPathComponent
-        let filename = destination.pathExtension.lowercased() == "md" ? basename : basename + ".md"
-        let relativeFolder = parentPath == folder.path ? "" : String(parentPath.dropFirst(prefix.count)) + "/"
-        let path = relativeFolder + filename
-        let url = try noteURL(path, in: folder)
-        guard !files.fileExists(atPath: url.path) else { throw NoteError("A note already exists at that path.") }
+        let filename = destination.pathExtension.isEmpty && !basename.hasPrefix(".") ? basename + ".md" : basename
+        let url = parent.appendingPathComponent(filename)
+        guard !files.fileExists(atPath: url.path) else { throw NoteError("A file already exists at that path. Choose a new name.") }
+        if let type = UTType(filenameExtension: url.pathExtension),
+           [.pdf, .image, .audiovisualContent, .archive, .spreadsheet, .presentation, .rtf].contains(where: { type.conforms(to: $0) }) {
+            throw NoteError("Choose a filename for a text or source file.")
+        }
+        let folder = root ?? parent
         var paths = try notePaths(in: folder)
         try Data(text.utf8).write(to: url, options: .withoutOverwriting)
-        paths.append(path)
-        paths.sort { $0.localizedStandardCompare($1) == .orderedAscending }
+        let path = try documentKey(url, folder: folder)
+        if !path.hasPrefix("file:"), Self.textExtensions.contains(url.pathExtension.lowercased()) {
+            paths.append(path)
+            paths.sort { $0.localizedStandardCompare($1) == .orderedAscending }
+        }
         if root == nil {
             root = folder
             if remember { defaults.set(folder.path, forKey: key) }
@@ -173,6 +222,7 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
     private let smokeTest = CommandLine.arguments.contains("--smoke-test")
     private var smokeFolder: URL?
     private var smokeSaveRequests = 0
+    private var smokeOpenRequests = 0
     private var store: NotebookStore!
     private var ready = false
     private var quitting = false
@@ -183,9 +233,15 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
             do {
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
                 smokeFolder = directory
-                try FileManager.default.createDirectory(at: directory.appendingPathComponent("Work"), withIntermediateDirectories: false)
-                try "# Sample\n\nalpha alpha\n".write(to: directory.appendingPathComponent("Sample.md"), atomically: true, encoding: .utf8)
-                try "# CRLF\r\n\r\nMyanmar\r\n".write(to: directory.appendingPathComponent("Windows.md"), atomically: true, encoding: .utf8)
+                let notebook = directory.appendingPathComponent("Notebook", isDirectory: true)
+                try FileManager.default.createDirectory(at: notebook.appendingPathComponent("Work"), withIntermediateDirectories: true)
+                try "# Sample\n\nalpha alpha\n".write(to: notebook.appendingPathComponent("Sample.md"), atomically: true, encoding: .utf8)
+                try "# CRLF\r\n\r\nMyanmar\r\n".write(to: notebook.appendingPathComponent("Windows.md"), atomically: true, encoding: .utf8)
+                try (Data([0xEF, 0xBB, 0xBF]) + Data("{\"enabled\":true}\r\n".utf8)).write(to: directory.appendingPathComponent("Settings.json"))
+                try "item,amount\nA,2\n".write(to: directory.appendingPathComponent("Table.csv"), atomically: true, encoding: .utf8)
+                try "%PDF-1.4".write(to: directory.appendingPathComponent("File.pdf"), atomically: true, encoding: .utf8)
+                let python = "print('hello')\r\n".data(using: .utf16LittleEndian)!
+                try (Data([0xFF, 0xFE]) + python).write(to: directory.appendingPathComponent("Demo.py"))
             } catch { finishSmoke(error.localizedDescription) }
         }
         store = NotebookStore(restoreLastNotebook: !smokeTest)
@@ -221,20 +277,106 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
 
     private func configureMenu() {
         let bar = NSMenu()
-        let applicationItem = NSMenuItem()
-        let applicationMenu = NSMenu()
+        func menu(_ title: String) -> NSMenu {
+            let item = NSMenuItem()
+            let submenu = NSMenu(title: title)
+            item.submenu = submenu
+            bar.addItem(item)
+            return submenu
+        }
+        func command(_ menu: NSMenu, _ title: String, _ name: String, _ key: String = "", modifiers: NSEvent.ModifierFlags = .command) {
+            let item = NSMenuItem(title: title, action: #selector(runEditorCommand(_:)), keyEquivalent: key)
+            item.target = self
+            item.representedObject = name
+            item.keyEquivalentModifierMask = modifiers
+            menu.addItem(item)
+        }
+
+        let applicationMenu = menu("WE Notes")
+        applicationMenu.addItem(withTitle: "About WE Notes", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        applicationMenu.addItem(.separator())
+        applicationMenu.addItem(withTitle: "Hide WE Notes", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         applicationMenu.addItem(withTitle: "Quit WE Notes", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        applicationItem.submenu = applicationMenu
-        bar.addItem(applicationItem)
-        let editItem = NSMenuItem()
-        let editMenu = NSMenu(title: "Edit")
-        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        editMenu.addItem(withTitle: "Select All", action: #selector(NSResponder.selectAll(_:)), keyEquivalent: "a")
-        editItem.submenu = editMenu
-        bar.addItem(editItem)
+
+        let file = menu("File")
+        command(file, "New Note", "new", "n")
+        command(file, "Open Files…", "openFiles", "o")
+        command(file, "Open Notebook Folder…", "openNotebook", "o", modifiers: [.command, .shift])
+        file.addItem(.separator())
+        command(file, "Save", "save", "s")
+        command(file, "Save As…", "saveAs", "s", modifiers: [.command, .shift])
+        command(file, "Save All", "saveAll", "s", modifiers: [.command, .option])
+        file.addItem(.separator())
+        command(file, "Close Tab", "close", "w")
+        command(file, "Reload File from Disk…", "reload")
+
+        let edit = menu("Edit")
+        command(edit, "Undo", "undo", "z")
+        command(edit, "Redo", "redo", "z", modifiers: [.command, .shift])
+        edit.addItem(.separator())
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(.separator())
+        command(edit, "Duplicate Line", "duplicateLine")
+        command(edit, "Move Line Up", "moveLineUp")
+        command(edit, "Move Line Down", "moveLineDown")
+        command(edit, "Toggle Comment", "toggleComment", "/")
+
+        let selection = menu("Selection")
+        selection.addItem(withTitle: "Select All", action: #selector(NSResponder.selectAll(_:)), keyEquivalent: "a")
+        command(selection, "Select Line", "selectLine", "l")
+        command(selection, "Add Next Match", "selectNext", "d")
+        command(selection, "Select All Matches", "selectMatches", "l", modifiers: [.command, .shift])
+
+        let find = menu("Find")
+        command(find, "Find and Replace…", "find", "f")
+        command(find, "Find Next", "findNext")
+        command(find, "Find Previous", "findPrevious")
+        command(find, "Find in Notebook…", "findFiles", "f", modifiers: [.command, .shift])
+
+        let viewMenu = menu("View")
+        command(viewMenu, "Toggle Notebook Sidebar", "sidebar", "\\")
+        command(viewMenu, "Toggle Markdown Preview", "preview", "v", modifiers: [.command, .shift])
+        command(viewMenu, "Toggle Word Wrap", "wrap")
+        viewMenu.addItem(.separator())
+        viewMenu.addItem(withTitle: "Toggle Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
+        viewMenu.items.last?.keyEquivalentModifierMask = [.command, .control]
+
+        let go = menu("Go")
+        command(go, "Quick Open…", "quickOpen", "p")
+        command(go, "Go to Line…", "goToLine", "g")
+        command(go, "Previous Tab", "previousTab", "[", modifiers: [.command, .shift])
+        command(go, "Next Tab", "nextTab", "]", modifiers: [.command, .shift])
+
+        let tools = menu("Tools")
+        command(tools, "Command Palette…", "palette", "p", modifiers: [.command, .shift])
+        let notebook = menu("Notebook")
+        command(notebook, "Open Folder…", "openNotebook")
+        command(notebook, "Refresh Files", "refresh")
+
+        let windowMenu = menu("Window")
+        windowMenu.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windowMenu.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        let help = menu("Help")
+        let guide = help.addItem(withTitle: "WE Notes Guide", action: #selector(openGuide), keyEquivalent: "")
+        guide.target = self
         NSApp.mainMenu = bar
+        NSApp.windowsMenu = windowMenu
+        NSApp.helpMenu = help
+    }
+
+    @objc private func runEditorCommand(_ item: NSMenuItem) {
+        guard ready, window.attachedSheet == nil, let command = item.representedObject as? String else { return }
+        Task { @MainActor in
+            _ = try? await web.callAsyncJavaScript(
+                "window.runMenuCommand(command)", arguments: ["command": command], in: nil, contentWorld: .page
+            )
+        }
+    }
+
+    @objc private func openGuide() {
+        NSWorkspace.shared.open(URL(string: "https://github.com/Jeffreythaw/personal-notes#readme")!)
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -281,6 +423,20 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
         guard message.frameInfo.isMainFrame, message.frameInfo.request.url == entry,
               let body = message.body as? [String: Any], let action = body["action"] as? String else {
             reply(nil, "Invalid request.")
+            return
+        }
+        if action == "openFiles" {
+            openFiles(reply)
+            return
+        }
+        if smokeTest, action == "testMenu", let name = body["name"] as? String {
+            let item = NSApp.mainMenu?.items.compactMap(\.submenu).flatMap(\.items)
+                .first { $0.representedObject as? String == name }
+            if let item, let action = item.action {
+                reply(NSApp.sendAction(action, to: item.target, from: item), nil)
+            } else {
+                reply(nil, "Missing menu action: \(name)")
+            }
             return
         }
         if action == "choose" {
@@ -340,6 +496,33 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
         } catch { reply(nil, error.localizedDescription) }
     }
 
+    private func openFiles(_ reply: @escaping (Any?, String?) -> Void) {
+        func load(_ urls: [URL]) {
+            var documents: [[String: String]] = []
+            var errors: [String] = []
+            for url in urls {
+                do { documents.append(try store.openFile(url)) }
+                catch { errors.append("\(url.lastPathComponent): \(error.localizedDescription)") }
+            }
+            reply(["documents": documents, "errors": errors], nil)
+        }
+        if let smokeFolder {
+            smokeOpenRequests += 1
+            let names = smokeOpenRequests == 1 ? ["Settings.json", "Table.csv", "File.pdf"] : ["Demo.py"]
+            load(names.map { smokeFolder.appendingPathComponent($0) })
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.title = "Open Files"
+        panel.directoryURL = store.root
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.beginSheetModal(for: window) { response in
+            load(response == .OK ? panel.urls : [])
+        }
+    }
+
     private func saveNewNote(name: String, text: String, reply: @escaping (Any?, String?) -> Void) {
         if let smokeFolder {
             smokeSaveRequests += 1
@@ -347,18 +530,18 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
             switch smokeSaveRequests {
             case 1: reply(NSNull(), nil); return
             case 2: filename = "First note.md"
-            default: filename = "Work/New note.md"
+            case 3: filename = "Work/New note.md"
+            default: filename = "Copied.py"
             }
-            do { reply(try store.saveNew(smokeFolder.appendingPathComponent(filename), text: text, remember: false), nil) }
+            do { reply(try store.saveNew(smokeFolder.appendingPathComponent("Notebook").appendingPathComponent(filename), text: text, remember: false), nil) }
             catch { reply(nil, error.localizedDescription) }
             return
         }
 
         let panel = NSSavePanel()
         panel.title = "Save Note"
-        panel.nameFieldStringValue = name + ".md"
+        panel.nameFieldStringValue = name
         panel.directoryURL = store.root
-        panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText]
         panel.canCreateDirectories = true
         panel.beginSheetModal(for: window) { response in
             guard response == .OK, let destination = panel.url else { reply(NSNull(), nil); return }
@@ -385,6 +568,15 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
                       try store.read("First note.md") == "# Start here" else {
                     throw NoteError("Unexpected Markdown file contents.")
                 }
+                if let smokeFolder {
+                    let json = try Data(contentsOf: smokeFolder.appendingPathComponent("Settings.json"))
+                    let python = try Data(contentsOf: smokeFolder.appendingPathComponent("Demo.py"))
+                    guard json == Data([0xEF, 0xBB, 0xBF]) + Data("{\"enabled\":false}\r\n".utf8),
+                          python == Data([0xFF, 0xFE]) + "print('updated')\r\n".data(using: .utf16LittleEndian)!,
+                          try store.read("Copied.py") == "print('updated')\r\n" else {
+                        throw NoteError("Text format, encoding or Save As changed unexpectedly.")
+                    }
+                }
                 finishSmoke(nil)
             } catch { finishSmoke(String(describing: error)) }
         }
@@ -396,7 +588,7 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
             FileHandle.standardError.write(Data("Smoke test failed: \(error)\n".utf8))
             exit(1)
         }
-        print("Smoke test passed: compact layout, sidebar and preview toggles, write before saving, cancel first save, multi-cursor, Burmese text, preview, shortcuts, autosave, folder notes, search, and conflict protection")
+        print("Smoke test passed: native menus, file opening, encodings, Save As, compact layout, sidebar and preview toggles, write before saving, cancel first save, multi-cursor, Burmese text, preview, shortcuts, autosave, folder notes, search, and conflict protection")
         exit(0)
     }
 }

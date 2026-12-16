@@ -1,6 +1,6 @@
 # WE Notes
 
-WE Notes is an offline macOS app for organizing plain Markdown files and editing them with Sublime-style keyboard shortcuts.
+WE Notes is an offline macOS editor for Markdown notebooks and text, data, configuration, and source files.
 
 ## Install from source
 
@@ -19,13 +19,14 @@ WE Notes was previously named Personal Notes. The script builds WE Notes on your
 
 The [original v0.1.0 Apple silicon ZIP](https://github.com/Jeffreythaw/personal-notes/releases/latest) is ad hoc signed and hasn't been notarized by Apple. macOS may show a first-launch alert for that download. [Apple explains first-launch alerts](https://support.apple.com/en-us/102445).
 
-Click **New Note** or press `⌘N` and start typing in the **Untitled** tab. Press `⌘S` when you want to name and save it. If you already opened a notebook, save the note anywhere inside that folder. If this is your first note, the folder you save it in becomes your notebook.
+Click **New Note** or press `⌘N` and start typing in the **Untitled** tab. Press `⌘S` when you want to name and save it. The save dialog starts in your notebook folder when one is open. You can choose a different location for a standalone file. If this is your first saved note, its parent folder becomes your notebook.
 
-The compact tab bar keeps the editor wide and retains each note’s selection and undo history. The notebook sidebar and Markdown preview start hidden. Click **Notebook** to show your folders and **Preview** to read formatted Markdown alongside the source. Saved notes autosave subsequent edits after a short pause. If another application changes a note on disk after you open it, WE Notes reports the conflict and keeps the editor contents available to copy. After saving a separate copy, run **Reload Note from Disk…** from the Command Palette to reopen the version on disk. The app remembers the notebook folder across launches.
+The compact tab bar keeps the editor wide and retains each note’s selection and undo history. The notebook sidebar and Markdown preview start hidden. Click **Notebook** to show your folders and **Preview** to read formatted Markdown alongside the source. Open files autosave edits after a short pause. Use **File → Save As…** when you want to edit a separate copy. If another application changes a note on disk after you open it, WE Notes reports the conflict and keeps the editor contents available to copy. After saving a separate copy, run **Reload Note from Disk…** from the Command Palette to reopen the version on disk. The app remembers the notebook folder across launches.
 
 | Shortcut | Action |
 | --- | --- |
-| ⌘O | Open Notebook Folder |
+| ⌘O | Open Files |
+| ⌘⇧O | Open Notebook Folder |
 | ⌘N | Create Note |
 | ⌘P | Quick Open by filename |
 | ⌘⇧P | Command Palette |
@@ -39,7 +40,12 @@ The compact tab bar keeps the editor wide and retains each note’s selection an
 | ⌘&#92; | Toggle Notebook Sidebar |
 | ⌘⇧V | Toggle Preview |
 | ⌘S | Save |
+| ⌘⇧S | Save As |
 | ⌘W | Close Tab |
+
+## File formats
+
+Use **File → Open Files…** to open one or more files from any folder. Alongside Markdown and plain text, that includes CSV, TSV, JSON, YAML, TOML, INI, XML, HTML, CSS, JavaScript, TypeScript, Python, SQL, shell scripts, and common programming languages. Syntax highlighting follows the filename when a language is recognized. The editor supports UTF-8 and UTF-16 with a byte order mark and preserves the encoding of existing files. PDF and Office documents require a document viewer.
 
 ## Build and verify
 

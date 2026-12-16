@@ -22,7 +22,7 @@
     <aside id="notebook-sidebar" aria-label="Notebook" hidden>
       <div class="sidebar-header">
         <span id="folder-name">Notebook</span>
-        <button id="open-folder" title="Open Notebook Folder (⌘O)">Open…</button>
+        <button id="open-folder" title="Open Notebook Folder (⌘⇧O)">Open…</button>
       </div>
       <nav id="notes" aria-label="Notes"></nav>
     </aside>
@@ -39,7 +39,7 @@
       </div>
     </section>
   </main>
-  <footer><span id="status" role="status">Ready</span><span id="position"></span></footer>
+  <footer><span id="status" role="status">Ready</span><div class="editor-status"><span id="position"></span><span id="file-format"></span></div></footer>
   <dialog id="picker">
     <label for="query" id="picker-label"></label>
     <input id="query" autocomplete="off" spellcheck="false">

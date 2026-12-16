@@ -81,3 +81,5 @@ dialog::backdrop { background: #11131b9c; }
 .match.selected { background: #394454; }
 .picker-footer { display: flex; align-items: center; gap: 7px; margin-top: 8px; }
 #picker-help { color: var(--muted); flex: 1; }
+
+.editor-status { display: flex; align-items: center; gap: 12px; white-space: nowrap; }

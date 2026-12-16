@@ -1,14 +1,16 @@
 import { basicSetup } from "codemirror";
-import { indentWithTab, selectLine } from "@codemirror/commands";
+import { copyLineDown, indentWithTab, moveLineDown, moveLineUp, redo, selectLine, toggleComment, undo } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
-import { syntaxHighlighting, defaultHighlightStyle } from "@codemirror/language";
-import { gotoLine, openSearchPanel, selectNextOccurrence, selectSelectionMatches } from "@codemirror/search";
-import { EditorState, Prec } from "@codemirror/state";
+import { LanguageDescription, syntaxHighlighting, defaultHighlightStyle } from "@codemirror/language";
+import { findNext, findPrevious, gotoLine, openSearchPanel, selectNextOccurrence, selectSelectionMatches } from "@codemirror/search";
+import { Compartment, EditorState, Prec } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
+import { languages } from "@codemirror/language-data";
 import MarkdownIt from "markdown-it";
 
 type Notebook = { name: string; files: string[] };
 type SearchMatch = { path: string; snippet: string };
+type OpenedFile = { path: string; text: string };
 type Note = {
   id: string;
   label: string;
@@ -26,6 +28,7 @@ declare global {
   interface Window {
     webkit: { messageHandlers: { notes: { postMessage(body: object): Promise<unknown> } } };
     flushNotes: () => Promise<boolean>;
+    runMenuCommand: (command: string) => void;
     testDiagnostics?: string[];
     smokeEditor?: { moveToLine: (line: number) => void };
   }
@@ -53,6 +56,7 @@ const previewPane = element("preview-pane");
 const previewButton = element<HTMLButtonElement>("preview-toggle");
 const preview = element("preview");
 const position = element("position");
+const format = element("file-format");
 const status = element("status");
 const newButton = element<HTMLButtonElement>("new-note");
 const folderButton = element<HTMLButtonElement>("open-folder");
@@ -70,6 +74,9 @@ let notebook: Notebook | null = null;
 const tabs = new Map<string, Note>();
 let active: Note | undefined;
 let previewVisible = false;
+let wrapLines = true;
+const syntax = new Compartment();
+const wrapping = new Compartment();
 let switching = true;
 let opening = 0;
 let untitledCount = 0;
@@ -111,7 +118,7 @@ function createState(text: string) {
         indentWithTab,
       ])),
       basicSetup,
-      EditorView.lineWrapping,
+      wrapping.of(wrapLines ? EditorView.lineWrapping : []),
       EditorView.theme({
         "&": { color: "#e9ebf2", backgroundColor: "#191b22" },
         ".cm-content": { caretColor: "#b6f0d3" },
@@ -119,7 +126,7 @@ function createState(text: string) {
         "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection": { background: "#455b66" },
       }, { dark: true }),
       syntaxHighlighting(defaultHighlightStyle),
-      markdown(),
+      syntax.of([]),
       EditorView.contentAttributes.of({ "aria-label": "Markdown source", spellcheck: "false" }),
       EditorView.updateListener.of(update => {
         if (!active) return;
@@ -131,6 +138,53 @@ function createState(text: string) {
       }),
     ],
   });
+}
+
+function isMarkdown(path: string | null) {
+  return path === null || /\.(md|markdown|mkd|mdx)$/i.test(path);
+}
+
+function languageFor(path: string | null) {
+  if (isMarkdown(path)) return undefined;
+  return LanguageDescription.matchFilename(languages, path!.split("/").at(-1)!);
+}
+
+function configureSyntax(note: Note) {
+  const path = note.path;
+  const apply = (extension: ReturnType<typeof markdown> | []) => {
+    if (path !== note.path) return;
+    const effects = syntax.reconfigure(extension);
+    if (note === active) view.dispatch({ effects });
+    else note.state = note.state.update({ effects }).state;
+  };
+  if (isMarkdown(path)) {
+    apply(markdown());
+  } else {
+    apply([]);
+    void languageFor(path)?.load().then(apply).catch(() => {});
+  }
+}
+
+function supportsPreview() {
+  return active === undefined || isMarkdown(active.path);
+}
+
+function updatePreview() {
+  const visible = previewVisible && supportsPreview();
+  previewPane.hidden = !visible;
+  panes.classList.toggle("editor-only", !visible);
+  previewButton.disabled = !supportsPreview();
+  previewButton.setAttribute("aria-pressed", String(visible));
+  schedulePreview(true);
+}
+
+function toggleWrap() {
+  wrapLines = !wrapLines;
+  for (const note of tabs.values()) {
+    const effects = wrapping.reconfigure(wrapLines ? EditorView.lineWrapping : []);
+    if (note === active) view.dispatch({ effects });
+    else note.state = note.state.update({ effects }).state;
+  }
 }
 
 function showPosition() {
@@ -149,7 +203,7 @@ function showPosition() {
 
 function schedulePreview(immediate = false) {
   window.clearTimeout(previewTimer);
-  if (!active || !previewVisible) return;
+  if (!active || previewPane.hidden) return;
   const render = () => { preview.innerHTML = renderer.render(view.state.doc.toString()); };
   if (immediate) render();
   else previewTimer = window.setTimeout(render, 100);
@@ -167,11 +221,12 @@ function toggleSidebar() {
 }
 
 function togglePreview() {
+  if (!supportsPreview()) {
+    report("Preview is available for Markdown notes.");
+    return;
+  }
   previewVisible = !previewVisible;
-  previewPane.hidden = !previewVisible;
-  panes.classList.toggle("editor-only", !previewVisible);
-  previewButton.setAttribute("aria-pressed", String(previewVisible));
-  schedulePreview(true);
+  updatePreview();
 }
 
 function noteText(note: Note) {
@@ -207,10 +262,10 @@ function scheduleSave(note: Note) {
   note.timer = window.setTimeout(() => { void save(note).catch(problem); }, 550);
 }
 
-async function saveActiveNote() {
+async function saveActiveNote(saveAs = false) {
   const note = active;
   if (!note || switching || picker.open) return;
-  if (note.path !== null) {
+  if (note.path !== null && !saveAs) {
     await save(note).catch(problem);
     return;
   }
@@ -219,9 +274,9 @@ async function saveActiveNote() {
   workspace.inert = true;
   const text = noteText(note);
   try {
-    const result = await native<{ path: string; notebook: Notebook } | null>(
-      "saveNew", { name: note.label, text },
-    );
+    await note.saving?.catch(() => {});
+    const name = note.path?.split("/").at(-1) ?? note.label + ".md";
+    const result = await native<{ path: string; notebook: Notebook } | null>("saveNew", { name, text });
     if (!result) return;
     notebook = result.notebook;
     tabs.delete(note.id);
@@ -232,7 +287,8 @@ async function saveActiveNote() {
     note.savedEditorText = text;
     tabs.set(note.id, note);
     renderNotebook();
-    renderTabs();
+    showNote(note);
+    configureSyntax(note);
     report("Saved to disk");
   } catch (error) {
     problem(error);
@@ -283,14 +339,46 @@ function showNote(note?: Note) {
       ? "Untitled note · ⌘S to save"
       : noteText(note) === note.savedEditorText ? note.path : `Unsaved changes · ${note.path}`);
     preview.scrollTop = 0;
-    schedulePreview(true);
     view.focus();
   }
+  format.textContent = note
+    ? isMarkdown(note.path) ? "Markdown" : languageFor(note.path)?.name ?? "Plain Text"
+    : "";
+  updatePreview();
   showPosition();
   renderTabs();
   for (const button of fileNav.querySelectorAll<HTMLButtonElement>(".note")) {
     if (button.dataset.path === note?.path) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
+  }
+}
+
+function openDocument({ path, text }: OpenedFile) {
+  const open = tabs.get(path);
+  if (open) {
+    showNote(open);
+    return;
+  }
+  const state = createState(text);
+  const note = { id: path, label: fileName(path), path, state, saved: text, savedEditorText: state.sliceDoc() };
+  tabs.set(path, note);
+  showNote(note);
+  configureSyntax(note);
+}
+
+async function openFiles() {
+  if (switching || picker.open) return;
+  switching = true;
+  ++opening;
+  try {
+    const { documents, errors } = await native<{ documents: OpenedFile[]; errors: string[] }>("openFiles");
+    for (const document of documents) openDocument(document);
+    if (errors.length) report(errors.join(" · "), true);
+  } catch (error) {
+    problem(error);
+  } finally {
+    switching = false;
+    if (active) view.focus();
   }
 }
 
@@ -305,10 +393,7 @@ async function openNote(path: string) {
   try {
     const text = await native<string>("read", { path });
     if (request !== opening) return;
-    const state = createState(text);
-    const note = { id: path, label: fileName(path), path, state, saved: text, savedEditorText: state.sliceDoc() };
-    tabs.set(path, note);
-    showNote(note);
+    openDocument({ path, text });
   } catch (error) {
     problem(error);
   }
@@ -432,9 +517,9 @@ async function chooseNotebook() {
     notebook = selected;
     collapsedFolders.clear();
     for (const [id, note] of tabs) {
-      if (note.path !== null) tabs.delete(id);
+      if (note.path !== null && !note.path.startsWith("file:")) tabs.delete(id);
     }
-    showNote(active?.path === null ? active : Array.from(tabs.values()).at(-1));
+    showNote(active && tabs.has(active.id) ? active : Array.from(tabs.values()).at(-1));
     renderNotebook();
     if (!active) report(`Opened ${selected.name}`);
   } catch (error) {
@@ -462,6 +547,7 @@ function requestNewNote() {
   };
   tabs.set(note.id, note);
   showNote(note);
+  configureSyntax(note);
 }
 
 async function reloadNote() {
@@ -479,6 +565,7 @@ async function reloadNote() {
     note.savedEditorText = note.state.sliceDoc();
     picker.close();
     showNote(note);
+    configureSyntax(note);
     report("Reloaded from disk");
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -510,7 +597,8 @@ let searchTimer: number | undefined;
 
 const commands: Choice[] = [
   { label: "New Note", hint: "⌘N", run: requestNewNote },
-  { label: "Open Notebook Folder", hint: "⌘O", run: () => { void chooseNotebook(); } },
+  { label: "Open Files", hint: "⌘O", run: () => { void openFiles(); } },
+  { label: "Open Notebook Folder", hint: "⌘⇧O", run: () => { void chooseNotebook(); } },
   { label: "Quick Open", hint: "⌘P", run: () => showPicker("files") },
   { label: "Search All Notes", hint: "⌘⇧F", run: () => showPicker("contents") },
   { label: "Find and Replace in Note", hint: "⌘F", run: () => { if (active) openSearchPanel(view); } },
@@ -518,6 +606,8 @@ const commands: Choice[] = [
   { label: "Toggle Notebook Sidebar", hint: "⌘\\", run: toggleSidebar },
   { label: "Toggle Preview", hint: "⌘⇧V", run: togglePreview },
   { label: "Save Note", hint: "⌘S", run: () => { void saveActiveNote(); } },
+  { label: "Save As", hint: "⌘⇧S", run: () => { void saveActiveNote(true); } },
+  { label: "Toggle Word Wrap", run: toggleWrap },
   { label: "Close Tab", hint: "⌘W", run: () => { void closeNote(); } },
   { label: "Reload Note from Disk…", run: () => { if (active?.path) showPicker("reload"); } },
   { label: "Refresh Notebook Files", run: () => { void refreshNotebook(); } },
@@ -658,24 +748,74 @@ previewButton.addEventListener("click", togglePreview);
 folderButton.addEventListener("click", () => { void chooseNotebook(); });
 element("empty-action").addEventListener("click", requestNewNote);
 
+function cycleTab(direction: number) {
+  const notes = Array.from(tabs.values());
+  if (!active || notes.length < 2) return;
+  ++opening;
+  showNote(notes[(notes.indexOf(active) + direction + notes.length) % notes.length]);
+}
+
+const editorCommands: Record<string, (editor: EditorView) => boolean> = {
+  undo, redo, moveLineUp, moveLineDown, toggleComment, selectLine, findNext, findPrevious,
+  duplicateLine: copyLineDown,
+  selectNext: selectNextOccurrence,
+  selectMatches: selectSelectionMatches,
+  find: openSearchPanel,
+  goToLine: gotoLine,
+};
+
+const menuCommands: Record<string, () => void> = {
+  new: requestNewNote,
+  openFiles: () => { void openFiles(); },
+  openNotebook: () => { void chooseNotebook(); },
+  save: () => { void saveActiveNote(); },
+  saveAs: () => { void saveActiveNote(true); },
+  saveAll: () => {
+    void flush().then(saved => {
+      if (!saved) return;
+      if (Array.from(tabs.values()).some(note => note.path === null && noteText(note) !== "")) {
+        report("Saved existing files. Name and save each untitled note with ⌘S.");
+      }
+    });
+  },
+  close: () => { if (picker.open) picker.close(); else void closeNote(); },
+  reload: () => { if (active?.path) showPicker("reload"); },
+  sidebar: toggleSidebar,
+  preview: togglePreview,
+  wrap: toggleWrap,
+  quickOpen: () => showPicker("files"),
+  palette: () => showPicker("commands"),
+  findFiles: () => showPicker("contents"),
+  refresh: () => { void refreshNotebook(); },
+  previousTab: () => cycleTab(-1),
+  nextTab: () => cycleTab(1),
+};
+
+window.runMenuCommand = name => {
+  if (switching) return;
+  if (picker.open && name !== "close") {
+    if (name === "undo" || name === "redo") document.execCommand(name);
+    return;
+  }
+  if (Object.hasOwn(menuCommands, name)) menuCommands[name]();
+  else if (active && Object.hasOwn(editorCommands, name)) {
+    view.focus();
+    editorCommands[name](view);
+  }
+};
+
 document.addEventListener("keydown", event => {
   if (!event.metaKey || event.ctrlKey || event.altKey || event.isComposing) return;
   const key = `${event.shiftKey ? "shift+" : ""}${event.key.toLowerCase()}`;
-  const shortcuts: Record<string, () => void> = {
-    n: requestNewNote,
-    o: () => { if (!picker.open) void chooseNotebook(); },
-    p: () => showPicker("files"),
-    "shift+p": () => showPicker("commands"),
-    "shift+f": () => showPicker("contents"),
-    "\\": toggleSidebar,
-    "shift+v": togglePreview,
-    s: () => { void saveActiveNote(); },
-    w: () => { if (picker.open) picker.close(); else void closeNote(); },
+  const shortcuts: Record<string, string> = {
+    n: "new", o: "openFiles", "shift+o": "openNotebook", p: "quickOpen",
+    "shift+p": "palette", "shift+f": "findFiles", "\\": "sidebar",
+    "shift+v": "preview", s: "save", "shift+s": "saveAs", w: "close",
   };
-  const action = shortcuts[key];
-  if (!action) return;
+  const command = shortcuts[key];
+  if (!command) return;
   event.preventDefault();
-  action();
+  window.runMenuCommand(command);
 }, { capture: true });
 
 async function start() {
