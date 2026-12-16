@@ -78,10 +78,11 @@ final class NotebookStore {
     }
 
     private func listing(_ root: URL) throws -> [String: Any] {
-        ["name": root.lastPathComponent, "files": try notePaths(in: root)]
+        ["name": root.lastPathComponent, "files": try Self.notePaths(in: root)]
     }
 
-    private func notePaths(in root: URL) throws -> [String] {
+    private static func notePaths(in root: URL) throws -> [String] {
+        let files = FileManager.default
         let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey]
         guard try root.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true,
               files.isReadableFile(atPath: root.path),
@@ -146,14 +147,15 @@ final class NotebookStore {
 
     func openFile(_ location: URL) throws -> [String: String] {
         let url = location.resolvingSymlinksInPath()
-        let text = try readFile(url).text
+        let text = try Self.readFile(url).text
         let path = try documentKey(url, folder: root)
         return ["path": path, "text": text]
     }
 
-    func read(_ path: String) throws -> String { try readFile(documentURL(path)).text }
+    func read(_ path: String) throws -> String { try Self.readFile(documentURL(path)).text }
 
-    private func readFile(_ url: URL) throws -> (text: String, format: TextEncoding) {
+    private static func readFile(_ url: URL) throws -> (text: String, format: TextEncoding) {
+        let files = FileManager.default
         guard try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]).isRegularFile == true,
               (try? files.destinationOfSymbolicLink(atPath: url.path)) == nil,
               url.path == url.resolvingSymlinksInPath().path else {
@@ -176,7 +178,7 @@ final class NotebookStore {
 
     func save(_ path: String, expected: String, text: String, format: TextEncoding? = nil) throws {
         let url = try documentURL(path)
-        let current = try readFile(url)
+        let current = try Self.readFile(url)
         guard current.text.utf8.elementsEqual(expected.utf8) else {
             throw NoteError("The file changed on disk: \(url.lastPathComponent). Use Save As to keep both versions.")
         }
@@ -194,7 +196,7 @@ final class NotebookStore {
             throw NoteError("Choose a filename for a text or source file.")
         }
         let folder = root ?? parent
-        var paths = try notePaths(in: folder)
+        var paths = try Self.notePaths(in: folder)
         try format.encode(text).write(to: url, options: .withoutOverwriting)
         let path = try documentKey(url, folder: folder)
         if !path.hasPrefix("file:"), Self.textExtensions.contains(url.pathExtension.lowercased()) {
@@ -208,17 +210,42 @@ final class NotebookStore {
         return ["path": path, "notebook": ["name": folder.lastPathComponent, "files": paths]]
     }
 
-    func search(_ query: String) throws -> [[String: String]] {
-        guard let root, !query.isEmpty else { return [] }
+    /// Searches file contents. Safe to call off the main thread: it only touches
+    /// the given folder and stops early once `isCancelled` returns true.
+    static func search(_ query: String, in root: URL, isCancelled: () -> Bool) throws -> [[String: String]] {
+        guard !query.isEmpty else { return [] }
         var hits: [[String: String]] = []
         for path in try notePaths(in: root) {
-            guard let text = try? read(path), let line = text.split(whereSeparator: \.isNewline).first(where: {
-                $0.range(of: query, options: .caseInsensitive) != nil
-            }) else { continue }
-            hits.append(["path": path, "snippet": String(line.trimmingCharacters(in: .whitespaces).prefix(110))])
+            if isCancelled() { return [] }
+            let snippet: String? = autoreleasepool {
+                guard let text = try? readFile(root.appendingPathComponent(path, isDirectory: false)).text,
+                      let line = text.split(whereSeparator: \.isNewline).first(where: {
+                          $0.range(of: query, options: .caseInsensitive) != nil
+                      }) else { return nil }
+                return String(line.trimmingCharacters(in: .whitespaces).prefix(110))
+            }
+            guard let snippet else { continue }
+            hits.append(["path": path, "snippet": snippet])
             if hits.count == 100 { break }
         }
         return hits
+    }
+}
+
+/// Lets a newer search request cancel an older one that is still running.
+final class SearchGeneration: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current = 0
+
+    func next() -> Int {
+        lock.lock(); defer { lock.unlock() }
+        current += 1
+        return current
+    }
+
+    func isCurrent(_ value: Int) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return current == value
     }
 }
 
@@ -261,6 +288,9 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
     private var minimapMenuItem: NSMenuItem?
     private var ready = false
     private var quitting = false
+    private var discardOnQuit = false
+    private let searchGeneration = SearchGeneration()
+    private let searchQueue = DispatchQueue(label: "WENotes.search", qos: .userInitiated)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if smokeTest {
@@ -440,7 +470,7 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard ready else { return .terminateNow }
+        guard ready, !discardOnQuit else { return .terminateNow }
         guard !quitting else { return .terminateLater }
         quitting = true
         Task { @MainActor in
@@ -450,13 +480,27 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
                 NSApp.reply(toApplicationShouldTerminate: true)
             } else {
                 NSApp.reply(toApplicationShouldTerminate: false)
-                let alert = NSAlert()
-                alert.messageText = "WE Notes is still open"
-                alert.informativeText = "Save any untitled notes or close their tabs before quitting."
-                alert.beginSheetModal(for: self.window, completionHandler: nil)
+                confirmDiscardAndQuit()
             }
         }
         return .terminateLater
+    }
+
+    /// Shown when some notes could not be saved: an untitled note, or a file that changed on disk.
+    /// The default button keeps the app open so the user can save or copy their edits first.
+    private func confirmDiscardAndQuit() {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Some changes are not saved"
+        alert.informativeText = "Save untitled notes with ⌘S, or use Save As for a file that changed on disk. Quitting now loses the unsaved changes."
+        alert.addButton(withTitle: "Keep Editing")
+        let quit = alert.addButton(withTitle: "Quit Without Saving")
+        quit.hasDestructiveAction = true
+        alert.beginSheetModal(for: window) { response in
+            guard response == .alertSecondButtonReturn else { return }
+            self.discardOnQuit = true
+            NSApp.terminate(nil)
+        }
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
@@ -566,7 +610,19 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
                 try store.save(string("path"), expected: string("expected"), text: string("text"), format: requestedEncoding())
                 reply(NSNull(), nil)
             case "search":
-                reply(try store.search(string("query")), nil)
+                let query = try string("query")
+                guard let root = store.root else { reply([], nil); return }
+                let generation = searchGeneration
+                let ticket = generation.next()
+                searchQueue.async {
+                    let result = Result { try NotebookStore.search(query, in: root) { !generation.isCurrent(ticket) } }
+                    DispatchQueue.main.async {
+                        switch result {
+                        case .success(let hits): reply(hits, nil)
+                        case .failure(let error): reply(nil, error.localizedDescription)
+                        }
+                    }
+                }
             default:
                 throw NoteError("Unknown request.")
             }
