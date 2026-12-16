@@ -1,0 +1,622 @@
+import { basicSetup } from "codemirror";
+import { indentWithTab, selectLine } from "@codemirror/commands";
+import { markdown } from "@codemirror/lang-markdown";
+import { syntaxHighlighting, defaultHighlightStyle } from "@codemirror/language";
+import { gotoLine, openSearchPanel, selectNextOccurrence, selectSelectionMatches } from "@codemirror/search";
+import { EditorState, Prec } from "@codemirror/state";
+import { EditorView, keymap } from "@codemirror/view";
+import MarkdownIt from "markdown-it";
+
+type Notebook = { name: string; files: string[] };
+type SearchMatch = { path: string; snippet: string };
+type Note = {
+  path: string;
+  state: EditorState;
+  saved: string;
+  savedEditorText: string;
+  timer?: number;
+  saving?: Promise<void>;
+};
+type Choice = { label: string; hint?: string; run: () => void };
+type PickerMode = "files" | "commands" | "contents" | "new" | "reload";
+
+declare global {
+  interface Window {
+    webkit: { messageHandlers: { notes: { postMessage(body: object): Promise<unknown> } } };
+    flushNotes: () => Promise<boolean>;
+    testDiagnostics?: string[];
+    smokeEditor?: { moveToLine: (line: number) => void };
+  }
+}
+
+function element<T extends HTMLElement>(id: string): T {
+  const found = document.getElementById(id);
+  if (!found) throw new Error(`Missing element: ${id}`);
+  return found as T;
+}
+
+function native<T>(action: string, fields: object = {}): Promise<T> {
+  return window.webkit.messageHandlers.notes.postMessage({ action, ...fields }) as Promise<T>;
+}
+
+const workspace = element("workspace");
+const folderName = element("folder-name");
+const fileNav = element("notes");
+const tabBar = element("tabs");
+const empty = element("empty");
+const panes = element("panes");
+const previewPane = element("preview-pane");
+const previewButton = element<HTMLButtonElement>("preview-toggle");
+const preview = element("preview");
+const position = element("position");
+const status = element("status");
+const newButton = element<HTMLButtonElement>("new-note");
+const folderButton = element<HTMLButtonElement>("open-folder");
+const quickButton = element<HTMLButtonElement>("quick-open");
+const picker = element<HTMLDialogElement>("picker");
+const pickerLabel = element("picker-label");
+const query = element<HTMLInputElement>("query");
+const matches = element("matches");
+const pickerHelp = element("picker-help");
+const createButton = element<HTMLButtonElement>("create-note");
+const renderer = new MarkdownIt({ html: false });
+renderer.renderer.rules.image = (tokens, index) => renderer.utils.escapeHtml(tokens[index].content || "Image");
+
+let notebook: Notebook | null = null;
+const tabs = new Map<string, Note>();
+let active: Note | undefined;
+let previewVisible = true;
+let switching = false;
+let opening = 0;
+const collapsedFolders = new Set<string>();
+let previewTimer: number | undefined;
+
+const view = new EditorView({ parent: element("editor") });
+if (window.testDiagnostics) {
+  window.smokeEditor = {
+    moveToLine(line) {
+      view.focus();
+      view.dispatch({ selection: { anchor: view.state.doc.line(line).from } });
+    },
+  };
+}
+
+function report(message: string, error = false) {
+  status.textContent = message;
+  status.title = message;
+  status.dataset.error = String(error);
+}
+
+function problem(error: unknown) {
+  report(error instanceof Error ? error.message : String(error), true);
+}
+
+function createState(text: string) {
+  const lineBreak = text.includes("\r\n") && !/(^|[^\r])\n/.test(text) ? "\r\n" : "\n";
+  return EditorState.create({
+    doc: text,
+    extensions: [
+      EditorState.lineSeparator.of(lineBreak),
+      Prec.highest(keymap.of([
+        { key: "Mod-d", run: selectNextOccurrence, preventDefault: true },
+        { key: "Mod-Shift-l", run: selectSelectionMatches, preventDefault: true },
+        { key: "Mod-l", run: selectLine, preventDefault: true },
+        { key: "Mod-f", run: openSearchPanel, preventDefault: true },
+        { key: "Mod-g", run: gotoLine, preventDefault: true },
+        indentWithTab,
+      ])),
+      basicSetup,
+      EditorView.lineWrapping,
+      EditorView.theme({
+        "&": { color: "#e9ebf2", backgroundColor: "#191b22" },
+        ".cm-content": { caretColor: "#b6f0d3" },
+        ".cm-cursor, .cm-dropCursor": { borderLeftColor: "#b6f0d3" },
+        "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection": { background: "#455b66" },
+      }, { dark: true }),
+      syntaxHighlighting(defaultHighlightStyle),
+      markdown(),
+      EditorView.contentAttributes.of({ "aria-label": "Markdown source", spellcheck: "false" }),
+      EditorView.updateListener.of(update => {
+        if (!active) return;
+        active.state = update.state;
+        showPosition();
+        if (!update.docChanged) return;
+        schedulePreview();
+        scheduleSave(active);
+      }),
+    ],
+  });
+}
+
+function showPosition() {
+  if (!active) {
+    position.textContent = "";
+    return;
+  }
+  const selection = view.state.selection;
+  const offset = selection.main.head;
+  const line = view.state.doc.lineAt(offset);
+  const column = offset - line.from + 1;
+  position.textContent = selection.ranges.length > 1
+    ? `${selection.ranges.length} selections`
+    : `Ln ${line.number}, Col ${column}`;
+}
+
+function schedulePreview(immediate = false) {
+  window.clearTimeout(previewTimer);
+  if (!active || !previewVisible) return;
+  const render = () => { preview.innerHTML = renderer.render(view.state.doc.toString()); };
+  if (immediate) render();
+  else previewTimer = window.setTimeout(render, 100);
+}
+
+function togglePreview() {
+  previewVisible = !previewVisible;
+  previewPane.hidden = !previewVisible;
+  panes.classList.toggle("editor-only", !previewVisible);
+  previewButton.setAttribute("aria-pressed", String(previewVisible));
+  schedulePreview(true);
+}
+
+function noteText(note: Note) {
+  return note.state.sliceDoc();
+}
+
+async function save(note: Note): Promise<void> {
+  window.clearTimeout(note.timer);
+  while (note.saving) await note.saving;
+  const text = noteText(note);
+  if (text === note.savedEditorText) return;
+  const job = native<void>("save", { path: note.path, text, expected: note.saved });
+  note.saving = job.then(() => {
+    note.saved = text;
+    note.savedEditorText = text;
+  });
+  try {
+    await note.saving;
+    if (note === active) report(noteText(note) === note.savedEditorText ? "Saved to disk" : "Unsaved changes");
+  } finally {
+    note.saving = undefined;
+  }
+}
+
+function scheduleSave(note: Note) {
+  report("Unsaved changes");
+  window.clearTimeout(note.timer);
+  note.timer = window.setTimeout(() => { void save(note).catch(problem); }, 550);
+}
+
+async function flush(): Promise<boolean> {
+  try {
+    for (const note of tabs.values()) await save(note);
+    return true;
+  } catch (error) {
+    problem(error);
+    return false;
+  }
+}
+
+window.flushNotes = async () => {
+  if (switching) return false;
+  switching = true;
+  workspace.inert = true;
+  try {
+    return await flush();
+  } finally {
+    workspace.inert = false;
+    switching = false;
+  }
+};
+
+function showNote(note?: Note) {
+  active = note;
+  empty.hidden = Boolean(note);
+  panes.hidden = !note;
+  if (note) {
+    view.setState(note.state);
+    report(noteText(note) === note.savedEditorText ? note.path : `Unsaved changes · ${note.path}`);
+    preview.scrollTop = 0;
+    schedulePreview(true);
+    view.focus();
+  }
+  showPosition();
+  renderTabs();
+  for (const button of fileNav.querySelectorAll<HTMLButtonElement>(".note")) {
+    if (button.dataset.path === note?.path) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
+  }
+}
+
+async function openNote(path: string) {
+  if (switching) return;
+  const request = ++opening;
+  const open = tabs.get(path);
+  if (open) {
+    showNote(open);
+    return;
+  }
+  try {
+    const text = await native<string>("read", { path });
+    if (request !== opening) return;
+    const state = createState(text);
+    const note = { path, state, saved: text, savedEditorText: state.sliceDoc() };
+    tabs.set(path, note);
+    showNote(note);
+  } catch (error) {
+    problem(error);
+  }
+}
+
+async function closeNote(note = active) {
+  if (!note || switching) return;
+  try {
+    await save(note);
+    if (noteText(note) !== note.savedEditorText) return;
+    tabs.delete(note.path);
+    if (active === note) showNote(Array.from(tabs.values()).at(-1));
+    else renderTabs();
+  } catch (error) {
+    problem(error);
+  }
+}
+
+function button(label: string, action: () => void, className?: string) {
+  const control = document.createElement("button");
+  control.textContent = label;
+  control.className = className ?? "";
+  control.addEventListener("click", action);
+  return control;
+}
+
+function fileName(path: string) {
+  return path.split("/").at(-1)!.replace(/\.md$/i, "");
+}
+
+function renderTabs() {
+  tabBar.replaceChildren();
+  for (const note of tabs.values()) {
+    const tab = document.createElement("div");
+    tab.className = note === active ? "tab active" : "tab";
+    const open = button(fileName(note.path), () => { void openNote(note.path); });
+    open.title = note.path;
+    if (note === active) open.setAttribute("aria-current", "page");
+    const close = button("×", () => { void closeNote(note); }, "close");
+    close.setAttribute("aria-label", `Close ${fileName(note.path)}`);
+    tab.append(open, close);
+    tabBar.append(tab);
+  }
+  tabBar.querySelector(".active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+
+function renderNotebook() {
+  const folders = new Map<string, HTMLElement>([["", fileNav]]);
+  fileNav.replaceChildren();
+  folderName.textContent = notebook?.name ?? "Notebook";
+  folderName.title = folderName.textContent;
+  newButton.disabled = !notebook;
+  quickButton.disabled = !notebook;
+  element("empty-title").textContent = notebook ? "No note open" : "Open a notebook folder";
+  element("empty-detail").textContent = notebook
+    ? "Open a note from the sidebar or create a new one."
+    : "Your notes are stored as Markdown files in that folder.";
+  element("empty-action").textContent = notebook ? "New Note…" : "Open Folder…";
+
+  for (const path of notebook?.files ?? []) {
+    const parts = path.split("/").slice(0, -1);
+    let parent = fileNav;
+    let folder = "";
+    for (const part of parts) {
+      folder = folder ? `${folder}/${part}` : part;
+      const existing = folders.get(folder);
+      if (existing) {
+        parent = existing;
+        continue;
+      }
+      const identifier = folder;
+      const details = document.createElement("details");
+      const summary = document.createElement("summary");
+      const children = document.createElement("div");
+      details.open = !collapsedFolders.has(identifier);
+      details.addEventListener("toggle", () => {
+        if (details.open) collapsedFolders.delete(identifier);
+        else collapsedFolders.add(identifier);
+      });
+      summary.textContent = part;
+      details.append(summary, children);
+      parent.append(details);
+      folders.set(folder, children);
+      parent = children;
+    }
+    const entry = button(fileName(path), () => { void openNote(path); }, "note");
+    entry.dataset.path = path;
+    entry.title = path;
+    if (path === active?.path) entry.setAttribute("aria-current", "page");
+    parent.append(entry);
+  }
+}
+
+async function chooseNotebook() {
+  if (switching) return;
+  switching = true;
+  ++opening;
+  workspace.inert = true;
+  try {
+    if (!await flush()) return;
+    const selected = await native<Notebook | null>("choose");
+    if (!selected) return;
+    const first = selected.files[0];
+    notebook = selected;
+    collapsedFolders.clear();
+    tabs.clear();
+    showNote();
+    renderNotebook();
+    report(`Opened ${selected.name}`);
+    switching = false;
+    workspace.inert = false;
+    if (first) await openNote(first);
+  } catch (error) {
+    problem(error);
+  } finally {
+    switching = false;
+    workspace.inert = false;
+  }
+}
+
+async function reloadNote() {
+  const note = active;
+  if (!note || switching) return;
+  switching = true;
+  query.readOnly = true;
+  createButton.disabled = true;
+  window.clearTimeout(note.timer);
+  try {
+    await note.saving?.catch(() => {});
+    const text = await native<string>("read", { path: note.path });
+    note.state = createState(text);
+    note.saved = text;
+    note.savedEditorText = note.state.sliceDoc();
+    picker.close();
+    showNote(note);
+    report("Reloaded from disk");
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (picker.open) pickerHelp.textContent = message;
+    else problem(error);
+  } finally {
+    switching = false;
+    query.readOnly = false;
+    createButton.disabled = false;
+  }
+}
+
+async function refreshNotebook() {
+  if (switching || !notebook) return;
+  try {
+    notebook = await native<Notebook>("list");
+    renderNotebook();
+    report("Notebook refreshed");
+  } catch (error) {
+    problem(error);
+  }
+}
+
+let mode: PickerMode = "files";
+let choices: Choice[] = [];
+let selectedChoice = 0;
+let searchGeneration = 0;
+let searchTimer: number | undefined;
+
+const commands: Choice[] = [
+  { label: "New Note", hint: "⌘N", run: () => showPicker("new") },
+  { label: "Open Notebook Folder", hint: "⌘O", run: () => { void chooseNotebook(); } },
+  { label: "Quick Open", hint: "⌘P", run: () => showPicker("files") },
+  { label: "Search All Notes", hint: "⌘⇧F", run: () => showPicker("contents") },
+  { label: "Find and Replace in Note", hint: "⌘F", run: () => { if (active) openSearchPanel(view); } },
+  { label: "Go to Line", hint: "⌘G", run: () => { if (active) gotoLine(view); } },
+  { label: "Toggle Preview", hint: "⌘⇧V", run: togglePreview },
+  { label: "Save Note", hint: "⌘S", run: () => { if (active) void save(active).catch(problem); } },
+  { label: "Close Tab", hint: "⌘W", run: () => { void closeNote(); } },
+  { label: "Reload Note from Disk…", run: () => { if (active) showPicker("reload"); } },
+  { label: "Refresh Notebook Files", run: () => { void refreshNotebook(); } },
+];
+
+const compact = (value: string) => value.normalize("NFC").toLocaleLowerCase();
+
+function fuzzyScore(label: string, search: string): number {
+  const haystack = compact(label);
+  const needle = compact(search);
+  const exact = haystack.indexOf(needle);
+  if (exact >= 0) return exact;
+  let cursor = 0;
+  for (const character of needle) {
+    const index = haystack.indexOf(character, cursor);
+    if (index < 0) return Infinity;
+    cursor = index + character.length;
+  }
+  return 1000 + cursor;
+}
+
+function renderChoices(items: Choice[]) {
+  choices = items;
+  selectedChoice = 0;
+  matches.replaceChildren();
+  for (const [index, item] of items.entries()) {
+    const action = button("", () => runChoice(item), "match");
+    const label = document.createElement("span");
+    label.textContent = item.label;
+    action.append(label);
+    if (item.hint) {
+      const hint = document.createElement("kbd");
+      hint.textContent = item.hint;
+      action.append(hint);
+    }
+    action.classList.toggle("selected", index === 0);
+    matches.append(action);
+  }
+  matches.scrollTop = 0;
+}
+
+function updatePicker() {
+  const input = query.value.trim();
+  const generation = ++searchGeneration;
+  window.clearTimeout(searchTimer);
+  if (mode === "reload") return;
+  if (mode === "new") {
+    createButton.disabled = !input;
+    return;
+  }
+  if (mode === "contents") {
+    renderChoices([]);
+    pickerHelp.textContent = input ? "Searching…" : "Type to search note contents";
+    if (!input) return;
+    searchTimer = window.setTimeout(async () => {
+      try {
+        const results = await native<SearchMatch[]>("search", { query: input });
+        if (generation !== searchGeneration || !picker.open) return;
+        const local = new Map(results.map(result => [result.path, result.snippet]));
+        for (const note of tabs.values()) {
+          const line = noteText(note).split("\n").find(text => compact(text).includes(compact(input)));
+          if (line === undefined) local.delete(note.path);
+          else local.set(note.path, line.trim().slice(0, 110));
+        }
+        pickerHelp.textContent = local.size ? "↑ ↓ to move · Return to open" : "No matches";
+        renderChoices(Array.from(local, ([path, hint]) => ({
+          label: path, hint, run: () => { void openNote(path); },
+        })));
+      } catch (error) {
+        if (generation === searchGeneration && picker.open) pickerHelp.textContent = String(error);
+      }
+    }, 160);
+    return;
+  }
+  const options = mode === "commands" ? commands : (notebook?.files ?? []).map(path => ({
+    label: path, run: () => { void openNote(path); },
+  }));
+  const results = options.map(option => ({ option, score: fuzzyScore(option.label, input) }))
+    .filter(result => Number.isFinite(result.score))
+    .sort((left, right) => left.score - right.score)
+    .slice(0, 80)
+    .map(result => result.option);
+  renderChoices(results);
+  pickerHelp.textContent = results.length ? "↑ ↓ to move · Return to select" : "No matches";
+}
+
+function showPicker(nextMode: PickerMode) {
+  if (switching || (!notebook && nextMode !== "commands")) return;
+  mode = nextMode;
+  pickerLabel.textContent = {
+    files: "Quick Open", commands: "Command Palette", contents: "Search All Notes",
+    new: "New Note", reload: "Reload Note from Disk",
+  }[mode];
+  createButton.hidden = mode !== "new" && mode !== "reload";
+  createButton.textContent = mode === "reload" ? "Reload Note" : "Create Note";
+  createButton.disabled = false;
+  query.hidden = mode === "reload";
+  query.value = "";
+  query.placeholder = mode === "new" ? "e.g. Work/Meeting notes" : "Type to search";
+  renderChoices([]);
+  pickerHelp.textContent = mode === "new" ? "Use / to put your note in a subfolder." : "";
+  if (!picker.open) picker.showModal();
+  if (mode === "reload") {
+    pickerHelp.textContent = "Reloading discards unsaved edits in this tab.";
+    element("picker-cancel").focus();
+  } else {
+    query.focus();
+  }
+  updatePicker();
+}
+
+function runChoice(choice?: Choice) {
+  if (!choice) return;
+  picker.close();
+  choice.run();
+}
+
+async function createNote() {
+  const path = query.value.trim();
+  if (!path || switching) return;
+  switching = true;
+  createButton.disabled = true;
+  query.readOnly = true;
+  try {
+    const created = await native<{ path: string; files: string[] }>("create", { path });
+    if (notebook) notebook.files = created.files;
+    renderNotebook();
+    if (picker.open) picker.close();
+    switching = false;
+    await openNote(created.path);
+  } catch (error) {
+    if (picker.open) pickerHelp.textContent = error instanceof Error ? error.message : String(error);
+    else problem(error);
+  } finally {
+    switching = false;
+    query.readOnly = false;
+    createButton.disabled = false;
+  }
+}
+
+query.addEventListener("input", updatePicker);
+query.addEventListener("keydown", event => {
+  if (event.isComposing) return;
+  if (event.key === "Enter") {
+    event.preventDefault();
+    if (mode === "new") void createNote();
+    else runChoice(choices[selectedChoice]);
+  }
+  if ((event.key === "ArrowDown" || event.key === "ArrowUp") && choices.length) {
+    event.preventDefault();
+    const direction = event.key === "ArrowDown" ? 1 : -1;
+    selectedChoice = (selectedChoice + direction + choices.length) % choices.length;
+    for (const [index, node] of Array.from(matches.children).entries()) {
+      node.classList.toggle("selected", index === selectedChoice);
+    }
+    matches.children[selectedChoice]?.scrollIntoView({ block: "nearest" });
+  }
+});
+
+createButton.addEventListener("click", () => {
+  if (mode === "reload") void reloadNote();
+  else void createNote();
+});
+element("picker-cancel").addEventListener("click", () => picker.close());
+newButton.addEventListener("click", () => showPicker("new"));
+quickButton.addEventListener("click", () => showPicker("files"));
+previewButton.addEventListener("click", togglePreview);
+folderButton.addEventListener("click", () => { void chooseNotebook(); });
+element("empty-action").addEventListener("click", () => {
+  if (notebook) showPicker("new");
+  else void chooseNotebook();
+});
+
+document.addEventListener("keydown", event => {
+  if (!event.metaKey || event.ctrlKey || event.altKey || event.isComposing) return;
+  const key = `${event.shiftKey ? "shift+" : ""}${event.key.toLowerCase()}`;
+  const shortcuts: Record<string, () => void> = {
+    n: () => showPicker("new"),
+    o: () => { if (!picker.open) void chooseNotebook(); },
+    p: () => showPicker("files"),
+    "shift+p": () => showPicker("commands"),
+    "shift+f": () => showPicker("contents"),
+    "shift+v": togglePreview,
+    s: () => { if (active) void save(active).catch(problem); },
+    w: () => { if (picker.open) picker.close(); else void closeNote(); },
+  };
+  const action = shortcuts[key];
+  if (!action) return;
+  event.preventDefault();
+  action();
+}, { capture: true });
+
+async function start() {
+  try {
+    notebook = await native<Notebook | null>("startup");
+    renderNotebook();
+    if (notebook?.files[0]) await openNote(notebook.files[0]);
+  } catch (error) {
+    renderNotebook();
+    problem(error);
+  }
+}
+
+renderNotebook();
+void start();

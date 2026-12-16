@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src notes-app:; style-src notes-app: 'unsafe-inline'; img-src data:">
+  <title>Personal Notes</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="editor.js"></script>
+</head>
+<body>
+  <header class="toolbar">
+    <strong class="brand">Personal Notes</strong>
+    <button id="quick-open" title="Quick Open (⌘P)">Quick Open <kbd>⌘ P</kbd></button>
+    <div class="toolbar-actions">
+      <button id="preview-toggle" aria-pressed="true" title="Toggle Preview (⌘⇧V)">Preview</button>
+      <button id="new-note" class="accent" title="New Note (⌘N)">+ New Note</button>
+    </div>
+  </header>
+  <main id="workspace">
+    <aside aria-label="Notebook">
+      <div class="sidebar-header">
+        <span id="folder-name">Notebook</span>
+        <button id="open-folder" title="Open Notebook Folder (⌘O)">Open…</button>
+      </div>
+      <nav id="notes" aria-label="Notes"></nav>
+    </aside>
+    <section class="document" aria-label="Document">
+      <div id="tabs" aria-label="Open notes"></div>
+      <div id="empty"><h1 id="empty-title">Open a notebook folder</h1><p id="empty-detail">Your notes are stored as Markdown files in that folder.</p><button id="empty-action" class="accent">Open Folder…</button></div>
+      <div id="panes" hidden>
+        <section class="pane" aria-label="Markdown editor">
+          <header class="pane-label">Markdown</header>
+          <div id="editor"></div>
+        </section>
+        <section class="pane" id="preview-pane" aria-label="Markdown preview">
+          <header class="pane-label">Preview</header>
+          <article id="preview"></article>
+        </section>
+      </div>
+    </section>
+  </main>
+  <footer><span id="status" role="status">Ready</span><span id="position"></span></footer>
+  <dialog id="picker">
+    <label for="query" id="picker-label"></label>
+    <input id="query" autocomplete="off" spellcheck="false">
+    <div id="matches"></div>
+    <div class="picker-footer"><span id="picker-help"></span><button id="picker-cancel">Cancel</button><button id="create-note" class="accent" hidden>Create Note</button></div>
+  </dialog>
+</body>
+</html>
