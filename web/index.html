@@ -13,7 +13,7 @@
     <button id="sidebar-toggle" aria-controls="notebook-sidebar" aria-expanded="false" title="Toggle Notebook Sidebar (⌘\)">Notebook</button>
     <div id="tabs" aria-label="Open notes"></div>
     <div class="toolbar-actions">
-      <button id="ai-toggle" title="Local AI Assistant (⌥⌘A)">AI</button>
+      <button id="ai-toggle" title="AI Assistant (⌥⌘A)">AI</button>
       <button id="split" title="Toggle split editor">Split</button>
       <button id="quick-open" title="Quick Open (⌘P)">Quick Open</button>
       <button id="preview-toggle" aria-controls="preview-pane" aria-pressed="false" title="Toggle Markdown Preview (⌘⇧V)">Preview</button>
@@ -63,9 +63,10 @@
         </div>
       </div>
     </section>
-    <aside id="assistant" hidden aria-label="Local AI assistant">
-      <header><strong>Local AI</strong><button id="ai-clear">Clear</button><button id="ai-close" aria-label="Close assistant">×</button></header>
-      <div class="ai-model"><select id="ai-model" aria-label="Local model"></select><button id="ai-refresh">Refresh</button></div>
+    <aside id="assistant" hidden aria-label="AI assistant">
+      <header><strong>AI Assistant</strong><button id="ai-clear">Clear</button><button id="ai-close" aria-label="Close assistant">×</button></header>
+      <div class="ai-model"><select id="ai-provider" aria-label="AI provider"><option value="local">Local AI · Ollama</option><option value="gemini">Gemini · Google Cloud</option></select><button id="ai-key" hidden>API Key</button></div>
+      <div class="ai-model"><select id="ai-model" aria-label="AI model"></select><button id="ai-refresh">Refresh</button></div>
       <div id="ai-log" role="log"></div>
       <div id="ai-scope"></div>
       <div id="ai-actions"></div>
@@ -74,6 +75,13 @@
     </aside>
   </main>
   <footer><span id="status" role="status">Ready</span><div class="editor-status"><span id="counts"></span><span id="position"></span><span id="file-format"></span></div></footer>
+  <dialog class="tool" id="cloud-confirm">
+    <h2>Send to Google Gemini?</h2>
+    <p>Review the text below. Google will receive it for processing. Charges may apply.</p>
+    <pre id="cloud-text"></pre>
+    <button id="cloud-cancel" autofocus>Cancel</button>
+    <button id="cloud-send" class="accent">Send to Gemini</button>
+  </dialog>
   <dialog class="tool" id="settings">
     <h2>Editor settings</h2>
     <label>Appearance<select id="theme"><option>Dark</option><option>Light</option><option>System</option></select></label>

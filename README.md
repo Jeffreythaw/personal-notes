@@ -103,8 +103,14 @@ Open two tabs and click **Split**. Choose a different right-hand tab from its dr
 
 ### Local Assistant (0.5.0)
 
-Open **AI** or **Tools → Local AI Assistant** (⌥⌘A). Select a local Ollama model and check the scope label before sending. The assistant uses the main selection in the last focused editor or the whole note when nothing is selected. The limit is 12,000 UTF-8 bytes for source text and 2,000 for a question. Press ⌘ Return to send. Use Stop to cancel generation. Closing the sidebar hides it without cancelling.
+Open **AI** or **Tools → AI Assistant** (⌥⌘A). Select a local Ollama model and check the scope label before sending. The assistant uses the main selection in the last focused editor or the whole note when nothing is selected. The limit is 12,000 UTF-8 bytes for source text and 2,000 for a question. Press ⌘ Return to send. Use Stop to cancel generation. Closing the sidebar hides it without cancelling.
 
-Chat and draft questions are held in memory per tab. Requests include up to four recent conversation messages, each limited to 500 characters. Clear removes the current chat. Open as draft creates a separate note covered by normal recovery. Verify technical terms, dates, numbers and translations. The assistant uses the loopback Ollama endpoint only. No cloud fallback is configured. The existing Explain with Local AI feature keeps its original model and structured explanations.
+Chat and draft questions are held in memory per tab. Requests include up to four recent conversation messages, each limited to 500 characters. Clear removes the current chat. Open as draft creates a separate note covered by normal recovery. Verify technical terms, dates, numbers and translations. Local mode uses the loopback Ollama endpoint only. No automatic cloud fallback is configured. The existing Explain with Local AI feature keeps its original model and structured explanations.
 
 Run the app with `--smoke-test` for mock chat or `--smoke-test --live-chat` to exercise streaming against installed local models using test notes.
+
+### Gemini (0.5.1)
+
+The assistant starts in Local AI mode. For Google Gemini choose **AI → Gemini · Google Cloud → API Key** and paste a Gemini API key from https://aistudio.google.com/apikey in the native secure field. Save stores the key in macOS Keychain and loads models from Google. Choose Remove Key in the same dialog to delete it. Refresh reloads the model list. No key is bundled.
+
+The sidebar keeps separate drafts and chat histories for each provider and tab. Before sending, review the note or selection, question and recent Gemini conversation in the confirmation dialog. Cancel keeps the question. Cloud usage may incur charges. Stop cannot recall sent text. Preview's Explain with Local AI stays local. Smoke tests use simulated Gemini responses even with --live-chat.

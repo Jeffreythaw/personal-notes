@@ -668,7 +668,7 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
         command(go, "Next Tab", "nextTab", "]", modifiers: [.command, .shift])
 
         let tools = menu("Tools")
-        command(tools, "Local AI Assistant", "assistant", "a", modifiers: [.command, .option])
+        command(tools, "AI Assistant", "assistant", "a", modifiers: [.command, .option])
         command(tools, "Explain with Local AI", "explainCode")
         command(tools, "Command Palette…", "palette", "p", modifiers: [.command, .shift])
         let notebook = menu("Notebook")
@@ -889,6 +889,15 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
                 guard let visible = body["visible"] as? Bool else { throw NoteError("Missing minimap visibility.") }
                 minimapMenuItem?.title = visible ? "Hide Minimap" : "Show Minimap"
                 reply(NSNull(), nil)
+            case "geminiKey":
+                if smokeTest { reply(false, nil); return }
+                Gemini.configure(window, reply: reply)
+            case "geminiModels":
+                if smokeTest { reply(["gemini-test"], nil); return }
+                Task { @MainActor in
+                    do { reply(try await Gemini.models(), nil) }
+                    catch { reply(nil, error.localizedDescription) }
+                }
             case "models":
                 if smokeTest && !CommandLine.arguments.contains("--live-chat") { reply(["test-local"], nil); return }
                 Task { @MainActor in
@@ -900,6 +909,7 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
                 reply(NSNull(), nil)
             case "chat":
                 let model = try string("model"), source = try string("source"), question = try string("question")
+                let cloud = body["provider"] as? String == "gemini"
                 let id = try string("id")
                 let history = body["history"] as? [[String:String]] ?? []
                 chatTask?.cancel()
@@ -910,7 +920,12 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
                             _ = try await self?.web.callAsyncJavaScript("window.chatChunk(id, text)",
                                 arguments: ["id": id, "text": text], in: nil, contentWorld: .page)
                         }
-                        if self.smokeTest && !CommandLine.arguments.contains("--live-chat") {
+                        if cloud && self.smokeTest {
+                            guard history.isEmpty else { throw NoteError("Local history leaked") }
+                            try await emit(Gemini.chunk(#"data: {"candidates":[{"content":{"parts":[{"text":"Gemini test"}]},"finishReason":"STOP"}]}"#))
+                        } else if cloud {
+                            try await Gemini.chat(model: model, source: source, question: question, history: history, emit: emit)
+                        } else if self.smokeTest && !CommandLine.arguments.contains("--live-chat") {
                             try await Task.sleep(nanoseconds: 150_000_000)
                             try await emit("Local ")
                             try await emit("reply")

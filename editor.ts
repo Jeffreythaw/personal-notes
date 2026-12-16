@@ -1424,7 +1424,13 @@ applyButton.onclick = async () => {
 };
 
 type Turn = {role: "user" | "assistant"; content: string};
-const threads = new WeakMap<Note, Turn[]>();
+const provider = element<HTMLSelectElement>("ai-provider");
+const cloud = () => provider.value === "gemini";
+const providerName = () => cloud() ? "Google Gemini · Cloud" : "On this Mac · Ollama";
+const keyButton = element<HTMLButtonElement>("ai-key");
+const localThreads = new WeakMap<Note, Turn[]>(), cloudThreads = new WeakMap<Note, Turn[]>();
+let threads = localThreads;
+let loading = 0;
 const assistant = element("assistant");
 const model = element<HTMLSelectElement>("ai-model");
 const question = element<HTMLTextAreaElement>("ai-question");
@@ -1436,13 +1442,28 @@ const quickActions = element("ai-actions");
 let running: {id: string; note: Note; answer: Turn} | undefined;
 let sequence = 0;
 let targetNote: Note | undefined;
-const pendingPrompts = new WeakMap<Note, string>();
+const localPrompts = new WeakMap<Note, string>(), cloudPrompts = new WeakMap<Note, string>();
+let pendingPrompts = localPrompts;
+provider.onchange = () => {
+  if (targetNote) pendingPrompts.set(targetNote, question.value);
+  threads = cloud() ? cloudThreads : localThreads;
+  pendingPrompts = cloud() ? cloudPrompts : localPrompts;
+  question.value = targetNote ? pendingPrompts.get(targetNote) ?? "" : "";
+  keyButton.hidden = !cloud();
+  model.replaceChildren();
+  renderChat();
+  void refreshModels();
+};
+keyButton.onclick = async () => {
+  try { if (await native<boolean>("geminiKey")) await refreshModels(); }
+  catch (error) { aiStatus.textContent = String(error); }
+};
 function changeTarget(note?: Note) {
   if (targetNote === note) return;
   if (targetNote) pendingPrompts.set(targetNote, question.value);
   targetNote = note;
   question.value = note ? pendingPrompts.get(note) ?? "" : "";
-  aiStatus.textContent = running ? "Request in progress" : "On this Mac · Ollama";
+  aiStatus.textContent = running ? "Request in progress" : providerName();
   if (!assistant.hidden) renderChat();
 }
 element("side-editor").addEventListener("focusin", () => changeTarget(side));
@@ -1463,7 +1484,7 @@ function renderChat() {
   aiScope();
   log.replaceChildren();
   const busy = !!running;
-  model.disabled = busy;
+  provider.disabled = keyButton.disabled = model.disabled = busy;
   send.hidden = busy;
   stop.hidden = !busy;
   for (const control of assistant.querySelectorAll<HTMLButtonElement>("#ai-actions button,#ai-refresh,#ai-clear")) control.disabled = busy;
@@ -1484,13 +1505,15 @@ function renderChat() {
 }
 async function refreshModels() {
   const last = model.value;
-  aiStatus.textContent = "Checking Ollama…";
+  const ticket = ++loading;
+  aiStatus.textContent = "Checking " + providerName() + "…";
   try {
-    const names = await native<string[]>("models");
+    const names = await native<string[]>(cloud() ? "geminiModels" : "models");
+    if (ticket !== loading) return;
     model.replaceChildren(...names.map(name => new Option(name,name)));
-    model.value = names.includes(last) ? last : names.find(n => n.startsWith("qwen3:4b-instruct")) ?? names[0] ?? "";
-    aiStatus.textContent = names.length ? "On this Mac · Ollama" : "No local models found";
-  } catch (error) { model.replaceChildren(); aiStatus.textContent = String(error); }
+    model.value = names.includes(last) ? last : names.find(n => cloud() ? /flash$/.test(n) : n.startsWith("qwen3:4b-instruct")) ?? names[0] ?? "";
+    aiStatus.textContent = names.length ? providerName() : "No models found";
+  } catch (error) { if (ticket !== loading) return; model.replaceChildren(); aiStatus.textContent = String(error); }
   renderChat();
 }
 function toggleAssistant() {
@@ -1503,7 +1526,7 @@ function toggleAssistant() {
   if (!running && !model.value) void refreshModels();
   question.focus();
 }
-function askAI(prompt = question.value.trim(), label = prompt) {
+async function askAI(prompt = question.value.trim(), label = prompt) {
   const note = targetNote;
   if (running || !note || !prompt || !model.value) return;
   const {doc, selection} = note.state;
@@ -1513,6 +1536,22 @@ function askAI(prompt = question.value.trim(), label = prompt) {
     aiStatus.textContent = "Select a shorter excerpt (12 KB max)."; return;
   }
   const history = threads.get(note) ?? [];
+  const context = history.slice(-4).map(t => ({role:t.role,content:[...t.content].slice(0,500).join("")}));
+  const selected = model.value;
+  if (cloud()) {
+    const dialog = element<HTMLDialogElement>("cloud-confirm");
+    if (dialog.open) return;
+    element("cloud-text").textContent = [selected, ...context.map(t => t.role + ": " + t.content), "Note excerpt:", source, "Request:", prompt].join("\n\n");
+    dialog.returnValue = "";
+    const approved = await new Promise<boolean>(resolve => {
+      element("cloud-cancel").onclick = () => dialog.close("cancel");
+      element("cloud-send").onclick = () => dialog.close("send");
+      dialog.onclose = () => resolve(dialog.returnValue === "send");
+      dialog.showModal();
+    });
+    element("cloud-text").textContent = "";
+    if (!approved || !cloud() || selected !== model.value || note !== targetNote || running) return;
+  }
   const answer: Turn = {role:"assistant",content:""};
   const id = String(++sequence);
   running = {id,note,answer};
@@ -1520,12 +1559,15 @@ function askAI(prompt = question.value.trim(), label = prompt) {
   if (label === prompt) { question.value = ""; pendingPrompts.delete(note); }
   aiStatus.textContent = "Waiting for " + model.value + "…";
   renderChat();
-  void native("chat",{id,model:model.value,source,question:prompt,history:history.slice(-4)}).then(() => {
-    if (running?.id === id) aiStatus.textContent = "Completed locally";
+  void native("chat",{id,provider:provider.value,model:selected,source,question:prompt,history:context}).then(() => {
+    if (running?.id === id) aiStatus.textContent = cloud() ? "Completed · Gemini" : "Completed locally";
   }).catch(error => {
     if (running?.id === id) {
       aiStatus.textContent = String(error);
-      if (!answer.content) threads.set(note,history);
+      if (!answer.content) {
+        threads.set(note,history);
+        if (label === prompt && targetNote === note && !question.value) question.value = prompt;
+      }
     }
   }).finally(() => {
     if (running?.id === id) { running = undefined; renderChat(); }
