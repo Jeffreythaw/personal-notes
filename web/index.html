@@ -24,6 +24,7 @@
         <span id="folder-name">Notebook</span>
         <button id="open-folder" title="Open Notebook Folder (⌘⇧O)">Open…</button>
       </div>
+      <div id="folder-tools" hidden><button id="new-folder">+ Folder</button><button id="expand-folders">Expand / Collapse</button></div>
       <nav id="notes" aria-label="Notes"></nav>
     </aside>
     <section class="document" aria-label="Document">
@@ -58,6 +59,14 @@
     </section>
   </main>
   <footer><span id="status" role="status">Ready</span><div class="editor-status"><span id="position"></span><span id="file-format"></span></div></footer>
+  <dialog id="manage" aria-labelledby="manage-title">
+    <strong id="manage-title"></strong>
+    <div id="manage-actions"></div>
+    <input id="manage-name" aria-label="Name" autocomplete="off">
+    <select id="manage-folder" aria-label="Destination folder"></select>
+    <div id="manage-error" role="alert"></div>
+    <div class="manage-footer"><button id="manage-cancel">Cancel</button><button id="manage-confirm"></button></div>
+  </dialog>
   <dialog id="picker">
     <label for="query" id="picker-label"></label>
     <input id="query" autocomplete="off" spellcheck="false">

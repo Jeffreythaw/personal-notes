@@ -396,4 +396,33 @@ await new Promise(resolve => setTimeout(resolve, 320));
 await window.smokeEditor.restart();
 await wait(() => firstLine() === 'unsaved conflict');
 if (!document.querySelector('.tab.active button').textContent.includes('Recovered')) throw new Error('Dirty file not detached');
+const manageFile = (operation, path, target = "") => bridge.postMessage({action:"manage",operation,path,target});
+await manageFile("folder", "", "Archive");
+await manageFile("copy", "Sample.md", "Copy.md");
+await manageFile("pin", "Copy.md");
+await manageFile("move", "Copy.md", "Archive/Renamed.md");
+const listedFiles = await bridge.postMessage({action:"list"});
+if (!listedFiles.sidebar.pins.includes("Archive/Renamed.md") || !listedFiles.folders.includes("Archive")) throw new Error("Missing folder or pin");
+for (const target of ["Sample.md", "../Unsafe.md"]) {
+  let rejected = false;
+  try { await manageFile("copy", "Archive/Renamed.md", target); } catch { rejected = true; }
+  if (!rejected) throw new Error("Unsafe copy accepted");
+}
+window.diskChanged();
+await wait(() => document.querySelector('[data-path="Archive/Renamed.md"]'));
+document.querySelector('[data-path="Archive/Renamed.md"]').click();
+await wait(() => document.querySelector('.tab.active button')?.textContent === 'Renamed');
+window.smokeEditor.setText("မြန်မာ edited before rename");
+document.querySelector('[data-path="Archive/Renamed.md"]').nextElementSibling.click();
+document.querySelector('#manage-actions button').click();
+document.querySelector('#manage-name').value = 'Moved.md';
+document.querySelector('#manage-confirm').click();
+await wait(() => document.querySelector('.tab.active button')?.textContent === 'Moved');
+await wait(() => document.querySelector('[data-path="Archive/Moved.md"]'));
+if (await bridge.postMessage({action:"read",path:"Archive/Moved.md"}) !== "မြန်မာ edited before rename") throw new Error("Rename lost edits");
+if (!(await bridge.postMessage({action:"history",path:"Archive/Moved.md"})).length) throw new Error("Rename lost history");
+document.querySelector('[data-path="Archive/Moved.md"]').nextElementSibling.click();
+document.querySelector('#manage-actions button:last-child').click();
+document.querySelector('#manage-cancel').click();
+if (!(await bridge.postMessage({action:"list"})).files.includes("Archive/Moved.md")) throw new Error("Trash cancel failed");
 return true;

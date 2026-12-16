@@ -86,3 +86,9 @@ Use **File → Export** to write a new PDF, Word (.docx) or Excel (.xlsx) file f
 PDF and Word contain the editor text, including Markdown syntax. PDF uses A4 with a filename header and page numbers. **File → Print Preview** (⌥⌘P) opens the macOS print panel with the same PDF. Quick Open keeps ⌘P.
 
 Excel splits .csv and .tsv files into columns, including quoted multiline cells. Markdown pipe tables are split into cells, with separator rows omitted. Plain lines go in column A. Cells are text to preserve codes and prevent formula evaluation. Formatting uses Segoe UI 10, visible gridlines and 80% zoom.
+
+### Notebook management (0.3.0)
+
+Open the Notebook sidebar. Use **+ Folder** to create a folder, including a nested folder by choosing its parent. Use **Expand / Collapse** to toggle the tree. Right-click a note or click **…** to rename, move, duplicate, pin, unpin or move it to the Mac Trash. Include the file extension when renaming. Drag a note onto a folder heading or the notebook title to propose a move, then confirm it.
+
+Pinned notes and the ten most recent sidebar opens are tracked per notebook. A rename or move carries the open tab, pins and version history along. A duplicate copies the current saved bytes. Unsaved edits are saved first. Conflicts, existing destinations and destinations with previous version history block moves. Folder deletion and permanent deletion are not offered.

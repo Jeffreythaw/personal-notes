@@ -121,6 +121,7 @@ final class NotebookStore {
 
 
     init(restoreLastNotebook: Bool) {
+        persistentSidebar = restoreLastNotebook
         if restoreLastNotebook, let path = defaults.string(forKey: key), files.fileExists(atPath: path) {
             root = URL(fileURLWithPath: path, isDirectory: true).resolvingSymlinksInPath()
         }
@@ -139,12 +140,74 @@ final class NotebookStore {
     }
 
     private func listing(_ root: URL) throws -> [String: Any] {
-        ["name": root.lastPathComponent, "files": try Self.notePaths(in: root)]
+        var folders: [String] = []
+        let paths = try Self.notePaths(in: root) { folders.append($0) }
+        return ["name": root.lastPathComponent, "files": paths, "folders": folders.sorted(), "sidebar": metadata(root)]
     }
 
-    private static func notePaths(in root: URL) throws -> [String] {
+    private var temporarySidebar: [String: [String: [String]]] = [:]
+    private let persistentSidebar: Bool
+
+    private func metadata(_ root: URL) -> [String: [String]] {
+        if !persistentSidebar { return temporarySidebar[root.path] ?? [:] }
+        return defaults.dictionary(forKey: "sidebar:" + root.path) as? [String: [String]] ?? [:]
+    }
+
+    func manage(_ operation: String, path: String, target: String, expected: String?) throws {
+        guard let root else { throw NoteError("Open a notebook first.") }
+        guard ["folder", "move", "copy", "trash", "pin", "recent"].contains(operation) else {
+            throw NoteError("Unsupported operation.")
+        }
+        if operation == "folder" {
+            try files.createDirectory(at: noteURL(target), withIntermediateDirectories: false)
+            return
+        }
+        let source = try noteURL(path)
+        guard Self.textExtensions.contains(source.pathExtension.lowercased()),
+              try source.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+            throw NoteError("Select a notebook text file.")
+        }
+        var info = metadata(root)
+        if operation == "pin" {
+            var pins = info["pins"] ?? []
+            if pins.contains(path) { pins.removeAll { $0 == path } } else { pins.append(path) }
+            info["pins"] = pins
+        } else if operation == "recent" {
+            info["recent"] = [path] + Array((info["recent"] ?? []).filter { $0 != path }.prefix(9))
+        } else {
+            if let expected, try !read(path).utf8.elementsEqual(expected.utf8) {
+                throw NoteError("File changed on disk. Reload it or use Save As first.")
+            }
+            if operation == "trash" {
+                try files.trashItem(at: source, resultingItemURL: nil)
+            } else {
+                let destination = try noteURL(target)
+                guard Self.textExtensions.contains(destination.pathExtension.lowercased()),
+                      !files.fileExists(atPath: destination.path) else {
+                    throw NoteError("Choose an unused name with a supported text extension.")
+                }
+                if operation == "copy" {
+                    try files.copyItem(at: source, to: destination)
+                    return
+                }
+                try files.moveItem(at: source, to: destination)
+                do { try recovery.relocate(source, to: destination) }
+                catch {
+                    try files.moveItem(at: destination, to: source)
+                    throw error
+                }
+            }
+            for key in ["pins", "recent"] {
+                info[key] = (info[key] ?? []).compactMap { $0 == path ? (operation == "trash" ? nil : target) : $0 }
+            }
+        }
+        if persistentSidebar { defaults.set(info, forKey: "sidebar:" + root.path) }
+        else { temporarySidebar[root.path] = info }
+    }
+
+    private static func notePaths(in root: URL, folder: (String) -> Void = { _ in }) throws -> [String] {
         let files = FileManager.default
-        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey]
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .isDirectoryKey, .isPackageKey]
         guard try root.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true,
               files.isReadableFile(atPath: root.path),
               let entries = files.enumerator(at: root, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles, .skipsPackageDescendants]) else {
@@ -158,6 +221,10 @@ final class NotebookStore {
             if values?.isSymbolicLink == true {
                 entries.skipDescendants()
                 continue
+            }
+            if values?.isDirectory == true, values?.isPackage != true {
+                let resolved = url.resolvingSymlinksInPath().path
+                if resolved.hasPrefix(prefix) { folder(String(resolved.dropFirst(prefix.count))) }
             }
             if values?.isRegularFile == true, Self.textExtensions.contains(url.pathExtension.lowercased()) {
                 let resolved = url.resolvingSymlinksInPath().path
@@ -218,7 +285,7 @@ final class NotebookStore {
 
     private static func readFile(_ url: URL) throws -> (text: String, format: TextEncoding) {
         let files = FileManager.default
-        guard try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]).isRegularFile == true,
+        guard try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .isDirectoryKey, .isPackageKey]).isRegularFile == true,
               (try? files.destinationOfSymbolicLink(atPath: url.path)) == nil,
               url.path == url.resolvingSymlinksInPath().path else {
             throw NoteError("This file is unavailable or its location has changed.")
@@ -265,7 +332,8 @@ final class NotebookStore {
             throw NoteError("Choose a filename for a text or source file.")
         }
         let folder = root ?? parent
-        var paths = try Self.notePaths(in: folder)
+        var folders: [String] = []
+        var paths = try Self.notePaths(in: folder) { folders.append($0) }
         try format.encode(text).write(to: url, options: .withoutOverwriting)
         let path = try documentKey(url, folder: folder)
         if !path.hasPrefix("file:"), Self.textExtensions.contains(url.pathExtension.lowercased()) {
@@ -276,7 +344,7 @@ final class NotebookStore {
             root = folder
             if remember { defaults.set(folder.path, forKey: key) }
         }
-        return ["path": path, "notebook": ["name": folder.lastPathComponent, "files": paths]]
+        return ["path": path, "notebook": ["name": folder.lastPathComponent, "files": paths, "folders": folders.sorted(), "sidebar": metadata(folder)]]
     }
 
     /// Searches file contents. Safe to call off the main thread: it only touches
@@ -786,6 +854,9 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
                 return value
             }
             switch action {
+            case "manage":
+                try store.manage(string("operation"), path: string("path"), target: string("target"), expected: body["expected"] as? String)
+                reply(NSNull(), nil)
             case "snapshot":
                 guard !discardOnQuit, let state = body["state"] as? [String: Any] else { reply(NSNull(), nil); return }
                 try store.recovery.snapshot(state, resolve: store.documentURL)
@@ -991,7 +1062,7 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
             FileHandle.standardError.write(Data("Smoke test failed: \(error)\n".utf8))
             exit(1)
         }
-        print("Smoke test passed: Save As formats and encoding, draft recovery, session restore, version history, Burmese Python, JavaScript, C# and C++ explanations, Python Paste Preview, Burmese hook walkthrough, JSON tree, code preview, live IDE syntax and syntax picker, minimap navigation, pinned tab bar, contact and syntax colors, paragraph wrap, case conversion, export encoding, native menus, file opening, encodings, Save As, compact layout, sidebar and preview toggles, write before saving, cancel first save, multi-cursor, Burmese text, preview, shortcuts, autosave, folder notes, search, disk watching, and conflict protection")
+        print("Smoke test passed: notebook management, Save As formats and encoding, draft recovery, session restore, version history, Burmese Python, JavaScript, C# and C++ explanations, Python Paste Preview, Burmese hook walkthrough, JSON tree, code preview, live IDE syntax and syntax picker, minimap navigation, pinned tab bar, contact and syntax colors, paragraph wrap, case conversion, export encoding, native menus, file opening, encodings, Save As, compact layout, sidebar and preview toggles, write before saving, cancel first save, multi-cursor, Burmese text, preview, shortcuts, autosave, folder notes, search, disk watching, and conflict protection")
         exit(0)
     }
 }

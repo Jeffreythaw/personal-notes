@@ -14,7 +14,7 @@ import { Minimap } from "./minimap";
 import { contactHighlights, convertCase, highlightStyle, titleCase, wrapParagraph } from "./editor-tools";
 
 type TextEncoding = "utf8" | "utf8-bom" | "utf16-le" | "utf16-be";
-type Notebook = { name: string; files: string[] };
+type Notebook = { name: string; files: string[]; folders: string[]; sidebar: { pins?: string[]; recent?: string[] } };
 type SearchMatch = { path: string; snippet: string };
 type OpenedFile = { path: string; text: string };
 type SyntaxMode = "Markdown" | "Plain Text" | LanguageDescription;
@@ -575,6 +575,9 @@ async function openFiles() {
 
 async function openNote(path: string) {
   if (switching) return;
+  if (notebook?.files.includes(path)) {
+    void native("manage", { operation: "recent", path, target: "" }).then(() => window.diskChanged()).catch(problem);
+  }
   const request = ++opening;
   const open = tabs.get(path);
   if (open) {
@@ -650,6 +653,123 @@ function renderTabs() {
   tabBar.querySelector(".active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 
+const manager = element<HTMLDialogElement>("manage");
+const actions = element("manage-actions");
+const filename = element<HTMLInputElement>("manage-name");
+const destination = element<HTMLSelectElement>("manage-folder");
+const confirmAction = element<HTMLButtonElement>("manage-confirm");
+const parentOf = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf("/")));
+const basename = (path: string) => path.split("/").at(-1)!;
+const joinPath = (folder: string, name: string) => folder ? folder + "/" + name : name;
+let dragged = "";
+
+async function manage(operation: string, path: string, target = "") {
+  if (!notebook || switching) return;
+  const note = tabs.get(path);
+  const modifying = ["move", "copy", "trash"].includes(operation);
+  if (modifying && tabs.has(target)) throw new Error("Destination already open.");
+  switching = true;
+  ++opening;
+  workspace.inert = true;
+  try {
+    if (note && modifying) await save(note);
+    await native("manage", { operation, path, target, ...(note && modifying ? { expected: note.saved } : {}) });
+    if (note && operation === "move") {
+      tabs.delete(path);
+      note.id = note.path = target;
+      note.label = fileName(target);
+      tabs.set(target, note);
+      configureSyntax(note);
+    }
+    if (note && operation === "trash") {
+      tabs.delete(path);
+      if (note === active) showNote([...tabs.values()].at(-1));
+    }
+    manager.close();
+    renderTabs();
+    await snapshot();
+    notebook = await native<Notebook>("list");
+    renderNotebook();
+    report(operation === "trash" ? "Moved to Trash" : target || path);
+  } finally {
+    switching = false;
+    workspace.inert = false;
+  }
+}
+
+function fileActions(path: string, initial = "", folder = "") {
+  if (!notebook || switching || manager.open) return;
+  const label = element("manage-title"), error = element("manage-error");
+  const names: Record<string, string> = { rename: "Rename", move: "Move", copy: "Duplicate",
+    pin: notebook.sidebar.pins?.includes(path) ? "Unpin" : "Pin", trash: "Move to Trash", folder: "New Folder" };
+  error.textContent = "";
+  label.textContent = path;
+  actions.hidden = false;
+  confirmAction.hidden = filename.hidden = destination.hidden = true;
+  function choose(op: string) {
+    actions.hidden = true;
+    label.textContent = names[op] + (path ? " · " + path : "");
+    confirmAction.hidden = false;
+    confirmAction.textContent = names[op];
+    confirmAction.classList.toggle("danger", op === "trash");
+    filename.hidden = !["rename", "copy", "folder"].includes(op);
+    filename.value = op === "copy" ? basename(path).replace(/(\.[^.]+)$/, " copy$1") : basename(path);
+    destination.hidden = !["move", "folder", "copy"].includes(op);
+    destination.replaceChildren(new Option("Notebook root", ""), ...notebook!.folders.map(f => new Option(f, f)));
+    destination.value = initial ? folder : parentOf(path);
+    if (!filename.hidden) { filename.focus(); filename.select(); }
+    confirmAction.onclick = async () => {
+      const name = filename.value.trim();
+      if (!filename.hidden && (!name || name.includes("/"))) { error.textContent = "Enter a single name."; return; }
+      const target = op === "move" ? joinPath(destination.value, basename(path)) :
+        filename.hidden ? "" : joinPath(op === "rename" ? parentOf(path) : destination.value, name);
+      confirmAction.disabled = true;
+      try { await manage(op === "rename" ? "move" : op, path, target); }
+      catch (e) { if (manager.open) error.textContent = String(e); else problem(e); }
+      finally { confirmAction.disabled = false; }
+    };
+  }
+  actions.replaceChildren(...["rename","move","copy","pin","trash"].map(op => button(names[op], () => choose(op))));
+  manager.showModal();
+  if (initial) choose(initial);
+}
+
+element("manage-cancel").onclick = () => manager.close();
+element("new-folder").onclick = () => fileActions("", "folder");
+element("expand-folders").onclick = () => {
+  const groups = [...fileNav.querySelectorAll("details")];
+  const expand = groups.some(group => !group.open);
+  for (const group of groups) group.open = expand;
+};
+
+function dropTarget(node: HTMLElement, folder: string) {
+  node.ondragover = event => { if (dragged) { event.preventDefault(); event.stopPropagation(); } };
+  node.ondrop = event => {
+    if (!dragged) return;
+    event.preventDefault(); event.stopPropagation();
+    if (parentOf(dragged) !== folder) fileActions(dragged, "move", folder);
+    dragged = "";
+  };
+}
+
+function noteRow(path: string, shortcut = false) {
+  const row = document.createElement("div");
+  row.className = "note-row";
+  const entry = button(fileName(path), () => { void openNote(path); }, "note");
+  entry.dataset.path = path;
+  entry.title = path;
+  entry.draggable = true;
+  entry.ondragstart = e => { dragged = path; e.dataTransfer?.setData("text/plain", path); };
+  entry.ondragend = () => { dragged = ""; };
+  row.oncontextmenu = e => { e.preventDefault(); fileActions(path); };
+  if (path === active?.path) entry.setAttribute("aria-current", "page");
+  const more = button("…", () => fileActions(path));
+  more.setAttribute("aria-label", "Actions for " + path);
+  row.append(entry, more);
+  if (!shortcut) dropTarget(row, parentOf(path));
+  return row;
+}
+
 function renderNotebook() {
   const folders = new Map<string, HTMLElement>([["", fileNav]]);
   fileNav.replaceChildren();
@@ -662,8 +782,25 @@ function renderNotebook() {
     : "Write a note now, then choose where to save it.";
   element("empty-action").textContent = "New Note";
 
-  for (const path of notebook?.files ?? []) {
-    const parts = path.split("/").slice(0, -1);
+  element("folder-tools").hidden = !notebook;
+  if (!notebook) return;
+  dropTarget(folderName, "");
+  for (const key of ["pins", "recent"] as const) {
+    const paths = notebook.sidebar[key]?.filter(path => notebook!.files.includes(path));
+    if (!paths?.length) continue;
+    const group = document.createElement("details");
+    const title = document.createElement("summary");
+    title.textContent = key === "pins" ? "Pinned" : "Recent";
+    group.open = !collapsedFolders.has(":" + key) && (key === "pins" || collapsedFolders.has(":recent-open"));
+    group.ontoggle = () => {
+      if (group.open) collapsedFolders.delete(":" + key); else collapsedFolders.add(":" + key);
+      if (key === "recent" && group.open) collapsedFolders.add(":recent-open");
+    };
+    group.append(title, ...paths.map(path => noteRow(path, true)));
+    fileNav.append(group);
+  }
+  for (const directory of notebook.folders) {
+    const parts = directory.split("/");
     let parent = fileNav;
     let folder = "";
     for (const part of parts) {
@@ -683,17 +820,14 @@ function renderNotebook() {
         else collapsedFolders.add(identifier);
       });
       summary.textContent = part;
+      dropTarget(summary, identifier);
       details.append(summary, children);
       parent.append(details);
       folders.set(folder, children);
       parent = children;
     }
-    const entry = button(fileName(path), () => { void openNote(path); }, "note");
-    entry.dataset.path = path;
-    entry.title = path;
-    if (path === active?.path) entry.setAttribute("aria-current", "page");
-    parent.append(entry);
   }
+  for (const path of notebook.files) (folders.get(parentOf(path)) ?? fileNav).append(noteRow(path));
 }
 
 async function chooseNotebook() {
@@ -811,7 +945,7 @@ async function checkDisk() {
   }
   if (notebook) {
     const listed = await native<Notebook | null>("list").catch(() => null);
-    if (listed && (listed.name !== notebook.name || listed.files.join("\n") !== notebook.files.join("\n"))) {
+    if (listed && !switching && JSON.stringify(listed) !== JSON.stringify(notebook)) {
       notebook = listed;
       renderNotebook();
     }
@@ -1139,6 +1273,7 @@ const menuCommands: Record<string, () => void> = {
 };
 
 window.runMenuCommand = name => {
+  if (manager.open) return;
   if (switching) return;
   if (picker.open && name !== "close") {
     if (name === "undo" || name === "redo") document.execCommand(name);

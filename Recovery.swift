@@ -49,6 +49,14 @@ struct Recovery {
         return directory.appendingPathComponent(key + ".json")
     }
 
+    func relocate(_ source: URL, to destination: URL) throws {
+        let old = archive(source), new = archive(destination)
+        if files.fileExists(atPath: new.path) {
+            throw NoteError("That filename has previous versions. Choose another name.")
+        }
+        if files.fileExists(atPath: old.path) { try files.moveItem(at: old, to: new) }
+    }
+
     func versions(_ url: URL) throws -> [[String: Any]] {
         let file = archive(url)
         guard files.fileExists(atPath: file.path) else { return [] }

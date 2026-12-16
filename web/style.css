@@ -123,3 +123,15 @@ dialog::backdrop { background: #11131b9c; }
 #editor .contact-url { color: #84bdff; text-decoration: underline; text-underline-offset: 2px; }
 #editor .contact-email { color: #a9e3c9; background: #263d3b; border-radius: 3px; }
 #editor .contact-phone { color: #ffd09a; background: #40352f; border-radius: 3px; }
+#folder-tools, .note-row, .manage-footer { display:flex; align-items:center; }
+#folder-tools { padding:0 8px 8px; font-size:11px; justify-content:space-between; }
+.note-row .note { min-width:0; flex:1; }
+.note-row button:last-child { color:var(--muted); padding:3px 6px; }
+#manage { width:min(400px,90vw); overflow-wrap:anywhere; }
+#manage-actions, #manage input, #manage select { margin-top:12px; width:100%; }
+#manage-actions button { display:block; text-align:left; width:100%; padding:8px; }
+#manage input, #manage select { background:var(--sidebar); color:inherit; border:1px solid #555e70; padding:8px; border-radius:6px; }
+.manage-footer { justify-content:flex-end; gap:10px; margin-top:12px; }
+#manage-confirm { background:var(--accent); color:#18232a; }
+#manage-confirm.danger { background:#ff998e; }
+#manage-error { color:#ffa399; margin-top:8px; }
