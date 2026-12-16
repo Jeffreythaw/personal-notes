@@ -396,7 +396,7 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
             FileHandle.standardError.write(Data("Smoke test failed: \(error)\n".utf8))
             exit(1)
         }
-        print("Smoke test passed: write before saving, cancel first save, multi-cursor, Burmese text, preview, shortcuts, autosave, folder notes, search, and conflict protection")
+        print("Smoke test passed: compact layout, sidebar and preview toggles, write before saving, cancel first save, multi-cursor, Burmese text, preview, shortcuts, autosave, folder notes, search, and conflict protection")
         exit(0)
     }
 }

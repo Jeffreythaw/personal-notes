@@ -21,7 +21,7 @@ The [original v0.1.0 Apple silicon ZIP](https://github.com/Jeffreythaw/personal-
 
 Click **New Note** or press `⌘N` and start typing in the **Untitled** tab. Press `⌘S` when you want to name and save it. If you already opened a notebook, save the note anywhere inside that folder. If this is your first note, the folder you save it in becomes your notebook.
 
-The left sidebar shows the folder structure. Tabs retain each open note's selection and undo history. The right pane renders Markdown alongside the source. Saved notes autosave subsequent edits after a short pause. If another application changes a note on disk after you open it, WE Notes reports the conflict and keeps the editor contents available to copy. After saving a separate copy, run **Reload Note from Disk…** from the Command Palette to reopen the version on disk. The app remembers the notebook folder across launches.
+The compact tab bar keeps the editor wide and retains each note’s selection and undo history. The notebook sidebar and Markdown preview start hidden. Click **Notebook** to show your folders and **Preview** to read formatted Markdown alongside the source. Saved notes autosave subsequent edits after a short pause. If another application changes a note on disk after you open it, WE Notes reports the conflict and keeps the editor contents available to copy. After saving a separate copy, run **Reload Note from Disk…** from the Command Palette to reopen the version on disk. The app remembers the notebook folder across launches.
 
 | Shortcut | Action |
 | --- | --- |
@@ -36,6 +36,7 @@ The left sidebar shows the folder structure. Tabs retain each open note's select
 | ⌘F | Find and replace in the current note |
 | ⌘⇧F | Search across notes |
 | ⌘G | Go to line |
+| ⌘&#92; | Toggle Notebook Sidebar |
 | ⌘⇧V | Toggle Preview |
 | ⌘S | Save |
 | ⌘W | Close Tab |

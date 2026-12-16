@@ -47,6 +47,8 @@ const fileNav = element("notes");
 const tabBar = element("tabs");
 const empty = element("empty");
 const panes = element("panes");
+const notebookSidebar = element("notebook-sidebar");
+const sidebarButton = element<HTMLButtonElement>("sidebar-toggle");
 const previewPane = element("preview-pane");
 const previewButton = element<HTMLButtonElement>("preview-toggle");
 const preview = element("preview");
@@ -67,7 +69,7 @@ renderer.renderer.rules.image = (tokens, index) => renderer.utils.escapeHtml(tok
 let notebook: Notebook | null = null;
 const tabs = new Map<string, Note>();
 let active: Note | undefined;
-let previewVisible = true;
+let previewVisible = false;
 let switching = true;
 let opening = 0;
 let untitledCount = 0;
@@ -151,6 +153,17 @@ function schedulePreview(immediate = false) {
   const render = () => { preview.innerHTML = renderer.render(view.state.doc.toString()); };
   if (immediate) render();
   else previewTimer = window.setTimeout(render, 100);
+}
+
+function toggleSidebar() {
+  const show = notebookSidebar.hidden;
+  if (!show && notebookSidebar.contains(document.activeElement)) {
+    if (active) view.focus();
+    else sidebarButton.focus();
+  }
+  notebookSidebar.hidden = !show;
+  workspace.classList.toggle("sidebar-hidden", !show);
+  sidebarButton.setAttribute("aria-expanded", String(show));
 }
 
 function togglePreview() {
@@ -349,7 +362,7 @@ function renderTabs() {
       if (switching) return;
       ++opening;
       showNote(note);
-    });
+    }, "tab-title");
     open.title = note.path ?? note.label;
     if (note === active) open.setAttribute("aria-current", "page");
     const close = button("×", () => { void closeNote(note); }, "close");
@@ -502,6 +515,7 @@ const commands: Choice[] = [
   { label: "Search All Notes", hint: "⌘⇧F", run: () => showPicker("contents") },
   { label: "Find and Replace in Note", hint: "⌘F", run: () => { if (active) openSearchPanel(view); } },
   { label: "Go to Line", hint: "⌘G", run: () => { if (active) gotoLine(view); } },
+  { label: "Toggle Notebook Sidebar", hint: "⌘\\", run: toggleSidebar },
   { label: "Toggle Preview", hint: "⌘⇧V", run: togglePreview },
   { label: "Save Note", hint: "⌘S", run: () => { void saveActiveNote(); } },
   { label: "Close Tab", hint: "⌘W", run: () => { void closeNote(); } },
@@ -639,6 +653,7 @@ createButton.addEventListener("click", () => { void reloadNote(); });
 element("picker-cancel").addEventListener("click", () => picker.close());
 newButton.addEventListener("click", requestNewNote);
 quickButton.addEventListener("click", () => showPicker("files"));
+sidebarButton.addEventListener("click", toggleSidebar);
 previewButton.addEventListener("click", togglePreview);
 folderButton.addEventListener("click", () => { void chooseNotebook(); });
 element("empty-action").addEventListener("click", requestNewNote);
@@ -652,6 +667,7 @@ document.addEventListener("keydown", event => {
     p: () => showPicker("files"),
     "shift+p": () => showPicker("commands"),
     "shift+f": () => showPicker("contents"),
+    "\\": toggleSidebar,
     "shift+v": togglePreview,
     s: () => { void saveActiveNote(); },
     w: () => { if (picker.open) picker.close(); else void closeNote(); },

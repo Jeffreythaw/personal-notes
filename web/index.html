@@ -10,15 +10,16 @@
 </head>
 <body>
   <header class="toolbar">
-    <strong class="brand">WE Notes</strong>
-    <button id="quick-open" title="Quick Open (⌘P)">Quick Open <kbd>⌘ P</kbd></button>
+    <button id="sidebar-toggle" aria-controls="notebook-sidebar" aria-expanded="false" title="Toggle Notebook Sidebar (⌘\)">Notebook</button>
+    <div id="tabs" aria-label="Open notes"></div>
     <div class="toolbar-actions">
-      <button id="preview-toggle" aria-pressed="true" title="Toggle Preview (⌘⇧V)">Preview</button>
-      <button id="new-note" class="accent" title="New Note (⌘N)">+ New Note</button>
+      <button id="quick-open" title="Quick Open (⌘P)">Quick Open</button>
+      <button id="preview-toggle" aria-controls="preview-pane" aria-pressed="false" title="Toggle Markdown Preview (⌘⇧V)">Preview</button>
+      <button id="new-note" aria-label="New Note" title="New Note (⌘N)">+</button>
     </div>
   </header>
-  <main id="workspace">
-    <aside aria-label="Notebook">
+  <main id="workspace" class="sidebar-hidden">
+    <aside id="notebook-sidebar" aria-label="Notebook" hidden>
       <div class="sidebar-header">
         <span id="folder-name">Notebook</span>
         <button id="open-folder" title="Open Notebook Folder (⌘O)">Open…</button>
@@ -26,14 +27,12 @@
       <nav id="notes" aria-label="Notes"></nav>
     </aside>
     <section class="document" aria-label="Document">
-      <div id="tabs" aria-label="Open notes"></div>
       <div id="empty"><h1 id="empty-title">No note open</h1><p id="empty-detail">Write a note now, then choose where to save it.</p><button id="empty-action" class="accent">New Note</button></div>
-      <div id="panes" hidden>
-        <section class="pane" aria-label="Markdown editor">
-          <header class="pane-label">Markdown</header>
+      <div id="panes" class="editor-only" hidden>
+        <section class="pane editor-pane" aria-label="Markdown editor">
           <div id="editor"></div>
         </section>
-        <section class="pane" id="preview-pane" aria-label="Markdown preview">
+        <section class="pane" id="preview-pane" aria-label="Markdown preview" hidden>
           <header class="pane-label">Preview</header>
           <article id="preview"></article>
         </section>
