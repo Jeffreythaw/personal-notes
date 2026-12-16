@@ -10,7 +10,9 @@ import MarkdownIt from "markdown-it";
 type Notebook = { name: string; files: string[] };
 type SearchMatch = { path: string; snippet: string };
 type Note = {
-  path: string;
+  id: string;
+  label: string;
+  path: string | null;
   state: EditorState;
   saved: string;
   savedEditorText: string;
@@ -18,7 +20,7 @@ type Note = {
   saving?: Promise<void>;
 };
 type Choice = { label: string; hint?: string; run: () => void };
-type PickerMode = "files" | "commands" | "contents" | "new" | "reload";
+type PickerMode = "files" | "commands" | "contents" | "reload";
 
 declare global {
   interface Window {
@@ -68,6 +70,7 @@ let active: Note | undefined;
 let previewVisible = true;
 let switching = true;
 let opening = 0;
+let untitledCount = 0;
 const collapsedFolders = new Set<string>();
 let previewTimer: number | undefined;
 
@@ -163,6 +166,7 @@ function noteText(note: Note) {
 }
 
 async function save(note: Note): Promise<void> {
+  if (note.path === null) return;
   window.clearTimeout(note.timer);
   while (note.saving) await note.saving;
   const text = noteText(note);
@@ -181,9 +185,49 @@ async function save(note: Note): Promise<void> {
 }
 
 function scheduleSave(note: Note) {
+  if (note.path === null) {
+    report("Untitled note · ⌘S to save");
+    return;
+  }
   report("Unsaved changes");
   window.clearTimeout(note.timer);
   note.timer = window.setTimeout(() => { void save(note).catch(problem); }, 550);
+}
+
+async function saveActiveNote() {
+  const note = active;
+  if (!note || switching || picker.open) return;
+  if (note.path !== null) {
+    await save(note).catch(problem);
+    return;
+  }
+
+  switching = true;
+  workspace.inert = true;
+  const text = noteText(note);
+  try {
+    const result = await native<{ path: string; notebook: Notebook } | null>(
+      "saveNew", { name: note.label, text },
+    );
+    if (!result) return;
+    notebook = result.notebook;
+    tabs.delete(note.id);
+    note.id = result.path;
+    note.label = fileName(result.path);
+    note.path = result.path;
+    note.saved = text;
+    note.savedEditorText = text;
+    tabs.set(note.id, note);
+    renderNotebook();
+    renderTabs();
+    report("Saved to disk");
+  } catch (error) {
+    problem(error);
+  } finally {
+    workspace.inert = false;
+    switching = false;
+    view.focus();
+  }
 }
 
 async function flush(): Promise<boolean> {
@@ -201,10 +245,18 @@ window.flushNotes = async () => {
   switching = true;
   workspace.inert = true;
   try {
-    return await flush();
+    const saved = await flush();
+    const draft = Array.from(tabs.values()).find(note => note.path === null && noteText(note) !== "");
+    if (draft) {
+      showNote(draft);
+      report("Press ⌘S to save the untitled note, or close its tab to discard it.", true);
+      return false;
+    }
+    return saved;
   } finally {
     workspace.inert = false;
     switching = false;
+    if (active) view.focus();
   }
 };
 
@@ -214,7 +266,9 @@ function showNote(note?: Note) {
   panes.hidden = !note;
   if (note) {
     view.setState(note.state);
-    report(noteText(note) === note.savedEditorText ? note.path : `Unsaved changes · ${note.path}`);
+    report(note.path === null
+      ? "Untitled note · ⌘S to save"
+      : noteText(note) === note.savedEditorText ? note.path : `Unsaved changes · ${note.path}`);
     preview.scrollTop = 0;
     schedulePreview(true);
     view.focus();
@@ -239,7 +293,7 @@ async function openNote(path: string) {
     const text = await native<string>("read", { path });
     if (request !== opening) return;
     const state = createState(text);
-    const note = { path, state, saved: text, savedEditorText: state.sliceDoc() };
+    const note = { id: path, label: fileName(path), path, state, saved: text, savedEditorText: state.sliceDoc() };
     tabs.set(path, note);
     showNote(note);
   } catch (error) {
@@ -250,9 +304,23 @@ async function openNote(path: string) {
 async function closeNote(note = active) {
   if (!note || switching) return;
   try {
-    await save(note);
-    if (noteText(note) !== note.savedEditorText) return;
-    tabs.delete(note.path);
+    if (note.path === null) {
+      if (noteText(note) !== "") {
+        switching = true;
+        workspace.inert = true;
+        try {
+          if (!await native<boolean>("discardDraft", { name: note.label })) return;
+        } finally {
+          workspace.inert = false;
+          switching = false;
+          if (active === note) view.focus();
+        }
+      }
+    } else {
+      await save(note);
+      if (noteText(note) !== note.savedEditorText) return;
+    }
+    tabs.delete(note.id);
     if (active === note) showNote(Array.from(tabs.values()).at(-1));
     else renderTabs();
   } catch (error) {
@@ -277,11 +345,15 @@ function renderTabs() {
   for (const note of tabs.values()) {
     const tab = document.createElement("div");
     tab.className = note === active ? "tab active" : "tab";
-    const open = button(fileName(note.path), () => { void openNote(note.path); });
-    open.title = note.path;
+    const open = button(note.label, () => {
+      if (switching) return;
+      ++opening;
+      showNote(note);
+    });
+    open.title = note.path ?? note.label;
     if (note === active) open.setAttribute("aria-current", "page");
     const close = button("×", () => { void closeNote(note); }, "close");
-    close.setAttribute("aria-label", `Close ${fileName(note.path)}`);
+    close.setAttribute("aria-label", `Close ${note.label}`);
     tab.append(open, close);
     tabBar.append(tab);
   }
@@ -294,11 +366,11 @@ function renderNotebook() {
   folderName.textContent = notebook?.name ?? "Notebook";
   folderName.title = folderName.textContent;
   quickButton.disabled = !notebook;
-  element("empty-title").textContent = notebook ? "No note open" : "Open a notebook folder";
+  element("empty-title").textContent = "No note open";
   element("empty-detail").textContent = notebook
-    ? "Open a note from the sidebar or create a new one."
-    : "Your notes are stored as Markdown files in that folder.";
-  element("empty-action").textContent = notebook ? "New Note…" : "Open Folder…";
+    ? "Create a note or choose one from the sidebar."
+    : "Write a note now, then choose where to save it.";
+  element("empty-action").textContent = "New Note";
 
   for (const path of notebook?.files ?? []) {
     const parts = path.split("/").slice(0, -1);
@@ -334,7 +406,7 @@ function renderNotebook() {
   }
 }
 
-async function chooseNotebook(openFirst = true): Promise<boolean> {
+async function chooseNotebook() {
   if (switching) return false;
   switching = true;
   ++opening;
@@ -346,10 +418,12 @@ async function chooseNotebook(openFirst = true): Promise<boolean> {
     if (!selected) return false;
     notebook = selected;
     collapsedFolders.clear();
-    tabs.clear();
-    showNote();
+    for (const [id, note] of tabs) {
+      if (note.path !== null) tabs.delete(id);
+    }
+    showNote(active?.path === null ? active : Array.from(tabs.values()).at(-1));
     renderNotebook();
-    report(`Opened ${selected.name}`);
+    if (!active) report(`Opened ${selected.name}`);
   } catch (error) {
     problem(error);
     return false;
@@ -357,18 +431,29 @@ async function chooseNotebook(openFirst = true): Promise<boolean> {
     switching = false;
     workspace.inert = false;
   }
-  if (openFirst && selected.files[0]) await openNote(selected.files[0]);
+  if (!active && selected.files[0]) await openNote(selected.files[0]);
   return true;
 }
 
-async function requestNewNote() {
+function requestNewNote() {
   if (switching) return;
-  if (notebook || await chooseNotebook(false)) showPicker("new");
+  ++opening;
+  const number = ++untitledCount;
+  const note: Note = {
+    id: `draft:${number}`,
+    label: number === 1 ? "Untitled" : `Untitled ${number}`,
+    path: null,
+    state: createState(""),
+    saved: "",
+    savedEditorText: "",
+  };
+  tabs.set(note.id, note);
+  showNote(note);
 }
 
 async function reloadNote() {
   const note = active;
-  if (!note || switching) return;
+  if (!note || switching || note.path === null) return;
   switching = true;
   query.readOnly = true;
   createButton.disabled = true;
@@ -411,16 +496,16 @@ let searchGeneration = 0;
 let searchTimer: number | undefined;
 
 const commands: Choice[] = [
-  { label: "New Note", hint: "⌘N", run: () => { void requestNewNote(); } },
+  { label: "New Note", hint: "⌘N", run: requestNewNote },
   { label: "Open Notebook Folder", hint: "⌘O", run: () => { void chooseNotebook(); } },
   { label: "Quick Open", hint: "⌘P", run: () => showPicker("files") },
   { label: "Search All Notes", hint: "⌘⇧F", run: () => showPicker("contents") },
   { label: "Find and Replace in Note", hint: "⌘F", run: () => { if (active) openSearchPanel(view); } },
   { label: "Go to Line", hint: "⌘G", run: () => { if (active) gotoLine(view); } },
   { label: "Toggle Preview", hint: "⌘⇧V", run: togglePreview },
-  { label: "Save Note", hint: "⌘S", run: () => { if (active) void save(active).catch(problem); } },
+  { label: "Save Note", hint: "⌘S", run: () => { void saveActiveNote(); } },
   { label: "Close Tab", hint: "⌘W", run: () => { void closeNote(); } },
-  { label: "Reload Note from Disk…", run: () => { if (active) showPicker("reload"); } },
+  { label: "Reload Note from Disk…", run: () => { if (active?.path) showPicker("reload"); } },
   { label: "Refresh Notebook Files", run: () => { void refreshNotebook(); } },
 ];
 
@@ -465,10 +550,6 @@ function updatePicker() {
   const generation = ++searchGeneration;
   window.clearTimeout(searchTimer);
   if (mode === "reload") return;
-  if (mode === "new") {
-    createButton.disabled = !input;
-    return;
-  }
   if (mode === "contents") {
     renderChoices([]);
     pickerHelp.textContent = input ? "Searching…" : "Type to search note contents";
@@ -479,6 +560,7 @@ function updatePicker() {
         if (generation !== searchGeneration || !picker.open) return;
         const local = new Map(results.map(result => [result.path, result.snippet]));
         for (const note of tabs.values()) {
+          if (note.path === null) continue;
           const line = noteText(note).split("\n").find(text => compact(text).includes(compact(input)));
           if (line === undefined) local.delete(note.path);
           else local.set(note.path, line.trim().slice(0, 110));
@@ -510,16 +592,15 @@ function showPicker(nextMode: PickerMode) {
   mode = nextMode;
   pickerLabel.textContent = {
     files: "Quick Open", commands: "Command Palette", contents: "Search All Notes",
-    new: "New Note", reload: "Reload Note from Disk",
+    reload: "Reload Note from Disk",
   }[mode];
-  createButton.hidden = mode !== "new" && mode !== "reload";
-  createButton.textContent = mode === "reload" ? "Reload Note" : "Create Note";
+  createButton.hidden = mode !== "reload";
   createButton.disabled = false;
   query.hidden = mode === "reload";
   query.value = "";
-  query.placeholder = mode === "new" ? "e.g. Work/Meeting notes" : "Type to search";
+  query.placeholder = "Type to search";
   renderChoices([]);
-  pickerHelp.textContent = mode === "new" ? "Use / to put your note in a subfolder." : "";
+  pickerHelp.textContent = "";
   if (!picker.open) picker.showModal();
   if (mode === "reload") {
     pickerHelp.textContent = "Reloading discards unsaved edits in this tab.";
@@ -536,36 +617,12 @@ function runChoice(choice?: Choice) {
   choice.run();
 }
 
-async function createNote() {
-  const path = query.value.trim();
-  if (!path || switching) return;
-  switching = true;
-  createButton.disabled = true;
-  query.readOnly = true;
-  try {
-    const created = await native<{ path: string; files: string[] }>("create", { path });
-    if (notebook) notebook.files = created.files;
-    renderNotebook();
-    if (picker.open) picker.close();
-    switching = false;
-    await openNote(created.path);
-  } catch (error) {
-    if (picker.open) pickerHelp.textContent = error instanceof Error ? error.message : String(error);
-    else problem(error);
-  } finally {
-    switching = false;
-    query.readOnly = false;
-    createButton.disabled = false;
-  }
-}
-
 query.addEventListener("input", updatePicker);
 query.addEventListener("keydown", event => {
   if (event.isComposing) return;
   if (event.key === "Enter") {
     event.preventDefault();
-    if (mode === "new") void createNote();
-    else runChoice(choices[selectedChoice]);
+    runChoice(choices[selectedChoice]);
   }
   if ((event.key === "ArrowDown" || event.key === "ArrowUp") && choices.length) {
     event.preventDefault();
@@ -578,31 +635,25 @@ query.addEventListener("keydown", event => {
   }
 });
 
-createButton.addEventListener("click", () => {
-  if (mode === "reload") void reloadNote();
-  else void createNote();
-});
+createButton.addEventListener("click", () => { void reloadNote(); });
 element("picker-cancel").addEventListener("click", () => picker.close());
-newButton.addEventListener("click", () => { void requestNewNote(); });
+newButton.addEventListener("click", requestNewNote);
 quickButton.addEventListener("click", () => showPicker("files"));
 previewButton.addEventListener("click", togglePreview);
 folderButton.addEventListener("click", () => { void chooseNotebook(); });
-element("empty-action").addEventListener("click", () => {
-  if (notebook) void requestNewNote();
-  else void chooseNotebook();
-});
+element("empty-action").addEventListener("click", requestNewNote);
 
 document.addEventListener("keydown", event => {
   if (!event.metaKey || event.ctrlKey || event.altKey || event.isComposing) return;
   const key = `${event.shiftKey ? "shift+" : ""}${event.key.toLowerCase()}`;
   const shortcuts: Record<string, () => void> = {
-    n: () => { void requestNewNote(); },
+    n: requestNewNote,
     o: () => { if (!picker.open) void chooseNotebook(); },
     p: () => showPicker("files"),
     "shift+p": () => showPicker("commands"),
     "shift+f": () => showPicker("contents"),
     "shift+v": togglePreview,
-    s: () => { if (active) void save(active).catch(problem); },
+    s: () => { void saveActiveNote(); },
     w: () => { if (picker.open) picker.close(); else void closeNote(); },
   };
   const action = shortcuts[key];

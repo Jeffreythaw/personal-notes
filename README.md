@@ -19,9 +19,9 @@ WE Notes was previously named Personal Notes. The script builds WE Notes on your
 
 The [original v0.1.0 Apple silicon ZIP](https://github.com/Jeffreythaw/personal-notes/releases/latest) is ad hoc signed and hasn't been notarized by Apple. macOS may show a first-launch alert for that download. [Apple explains first-launch alerts](https://support.apple.com/en-us/102445).
 
-Click **New Note** or press `⌘N`. On first launch, choose or create a folder for your Markdown notes. An empty folder works. A new note named `Work/Meeting notes` creates the subfolder and saves `Meeting notes.md`.
+Click **New Note** or press `⌘N` and start typing in the **Untitled** tab. Press `⌘S` when you want to name and save it. If you already opened a notebook, save the note anywhere inside that folder. If this is your first note, the folder you save it in becomes your notebook.
 
-The left sidebar shows the folder structure. Tabs retain each open note's selection and undo history. The right pane renders Markdown alongside the source. Edits autosave after a short pause. If another application changes a note on disk after you open it, WE Notes reports the conflict and keeps the editor contents available to copy. After saving a separate copy, run **Reload Note from Disk…** from the Command Palette to reopen the version on disk. The app remembers the notebook folder across launches.
+The left sidebar shows the folder structure. Tabs retain each open note's selection and undo history. The right pane renders Markdown alongside the source. Saved notes autosave subsequent edits after a short pause. If another application changes a note on disk after you open it, WE Notes reports the conflict and keeps the editor contents available to copy. After saving a separate copy, run **Reload Note from Disk…** from the Command Palette to reopen the version on disk. The app remembers the notebook folder across launches.
 
 | Shortcut | Action |
 | --- | --- |

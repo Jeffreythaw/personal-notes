@@ -1,4 +1,5 @@
 import AppKit
+import UniformTypeIdentifiers
 import WebKit
 
 struct NoteError: LocalizedError {
@@ -10,7 +11,7 @@ final class NotebookStore {
     private let files = FileManager.default
     private let defaults = UserDefaults.standard
     private let key = "NotebookFolder"
-    private var root: URL?
+    private(set) var root: URL?
 
     init(restoreLastNotebook: Bool) {
         if restoreLastNotebook, let path = defaults.string(forKey: key), files.fileExists(atPath: path) {
@@ -58,8 +59,8 @@ final class NotebookStore {
         return results.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
 
-    private func noteURL(_ path: String, createFolders: Bool = false) throws -> URL {
-        guard var url = root else { throw NoteError("Open a notebook folder first.") }
+    private func noteURL(_ path: String, in folder: URL? = nil) throws -> URL {
+        guard var url = folder ?? root else { throw NoteError("Open a notebook folder first.") }
         let components = path.components(separatedBy: "/")
         guard path.lowercased().hasSuffix(".md"), components.allSatisfy({
             !$0.isEmpty && !$0.hasPrefix(".") && !$0.contains("\\") && !$0.contains(":")
@@ -72,9 +73,6 @@ final class NotebookStore {
             url.appendPathComponent(part, isDirectory: isFolder)
             if (try? files.destinationOfSymbolicLink(atPath: url.path)) != nil {
                 throw NoteError("Notes cannot be opened through symbolic links.")
-            }
-            if isFolder && createFolders && !files.fileExists(atPath: url.path) {
-                try files.createDirectory(at: url, withIntermediateDirectories: false)
             }
         }
         return url
@@ -102,12 +100,29 @@ final class NotebookStore {
         try Data(text.utf8).write(to: url, options: .atomic)
     }
 
-    func create(_ name: String) throws -> [String: Any] {
-        let path = name.lowercased().hasSuffix(".md") ? name : name + ".md"
-        let url = try noteURL(path, createFolders: true)
+    func saveNew(_ destination: URL, text: String, remember: Bool = true) throws -> [String: Any] {
+        let parent = destination.deletingLastPathComponent().resolvingSymlinksInPath()
+        let folder = root ?? parent
+        let prefix = folder.path == "/" ? "/" : folder.path + "/"
+        let parentPath = parent.path
+        guard parentPath == folder.path || parentPath.hasPrefix(prefix) else {
+            throw NoteError("Choose a location in the current notebook folder.")
+        }
+        let basename = destination.lastPathComponent
+        let filename = destination.pathExtension.lowercased() == "md" ? basename : basename + ".md"
+        let relativeFolder = parentPath == folder.path ? "" : String(parentPath.dropFirst(prefix.count)) + "/"
+        let path = relativeFolder + filename
+        let url = try noteURL(path, in: folder)
         guard !files.fileExists(atPath: url.path) else { throw NoteError("A note already exists at that path.") }
-        try Data().write(to: url, options: .withoutOverwriting)
-        return ["path": path, "files": try root.map(notePaths) ?? []]
+        var paths = try notePaths(in: folder)
+        try Data(text.utf8).write(to: url, options: .withoutOverwriting)
+        paths.append(path)
+        paths.sort { $0.localizedStandardCompare($1) == .orderedAscending }
+        if root == nil {
+            root = folder
+            if remember { defaults.set(folder.path, forKey: key) }
+        }
+        return ["path": path, "notebook": ["name": folder.lastPathComponent, "files": paths]]
     }
 
     func search(_ query: String) throws -> [[String: String]] {
@@ -157,6 +172,7 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
     private let entry = URL(string: "notes-app://editor/index.html")!
     private let smokeTest = CommandLine.arguments.contains("--smoke-test")
     private var smokeFolder: URL?
+    private var smokeSaveRequests = 0
     private var store: NotebookStore!
     private var ready = false
     private var quitting = false
@@ -167,6 +183,7 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
             do {
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
                 smokeFolder = directory
+                try FileManager.default.createDirectory(at: directory.appendingPathComponent("Work"), withIntermediateDirectories: false)
                 try "# Sample\n\nalpha alpha\n".write(to: directory.appendingPathComponent("Sample.md"), atomically: true, encoding: .utf8)
                 try "# CRLF\r\n\r\nMyanmar\r\n".write(to: directory.appendingPathComponent("Windows.md"), atomically: true, encoding: .utf8)
             } catch { finishSmoke(error.localizedDescription) }
@@ -238,7 +255,7 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
                 NSApp.reply(toApplicationShouldTerminate: false)
                 let alert = NSAlert()
                 alert.messageText = "WE Notes is still open"
-                alert.informativeText = "Check the status bar for any unsaved changes, then try closing the app again."
+                alert.informativeText = "Save any untitled notes or close their tabs before quitting."
                 alert.beginSheetModal(for: self.window, completionHandler: nil)
             }
         }
@@ -284,6 +301,22 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
             }
             return
         }
+        if action == "saveNew", let name = body["name"] as? String, let text = body["text"] as? String {
+            saveNewNote(name: name, text: text, reply: reply)
+            return
+        }
+        if action == "discardDraft", let name = body["name"] as? String {
+            if smokeTest { reply(false, nil); return }
+            let alert = NSAlert()
+            alert.messageText = "Discard changes to \(name)?"
+            alert.informativeText = "This note has not been saved."
+            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: "Discard")
+            alert.beginSheetModal(for: window) { response in
+                reply(response == .alertSecondButtonReturn, nil)
+            }
+            return
+        }
         do {
             func string(_ key: String) throws -> String {
                 guard let value = body[key] as? String else { throw NoteError("Missing \(key).") }
@@ -299,14 +332,39 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
             case "save":
                 try store.save(string("path"), expected: string("expected"), text: string("text"))
                 reply(NSNull(), nil)
-            case "create":
-                reply(try store.create(string("path")), nil)
             case "search":
                 reply(try store.search(string("query")), nil)
             default:
                 throw NoteError("Unknown request.")
             }
         } catch { reply(nil, error.localizedDescription) }
+    }
+
+    private func saveNewNote(name: String, text: String, reply: @escaping (Any?, String?) -> Void) {
+        if let smokeFolder {
+            smokeSaveRequests += 1
+            let filename: String
+            switch smokeSaveRequests {
+            case 1: reply(NSNull(), nil); return
+            case 2: filename = "First note.md"
+            default: filename = "Work/New note.md"
+            }
+            do { reply(try store.saveNew(smokeFolder.appendingPathComponent(filename), text: text, remember: false), nil) }
+            catch { reply(nil, error.localizedDescription) }
+            return
+        }
+
+        let panel = NSSavePanel()
+        panel.title = "Save Note"
+        panel.nameFieldStringValue = name + ".md"
+        panel.directoryURL = store.root
+        panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText]
+        panel.canCreateDirectories = true
+        panel.beginSheetModal(for: window) { response in
+            guard response == .OK, let destination = panel.url else { reply(NSNull(), nil); return }
+            do { reply(try self.store.saveNew(destination, text: text), nil) }
+            catch { reply(nil, error.localizedDescription) }
+        }
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -323,8 +381,8 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
                 _ = try await web.callAsyncJavaScript(script, arguments: [:], in: nil, contentWorld: .page)
                 guard try store.read("Sample.md") == "# Sample\n\nမြန်မာ မြန်မာ\n",
                       try store.read("Windows.md") == "# CRLF\r\n\r\nMyanmar\r\n",
-                      try store.read("Work/New note.md").isEmpty,
-                      try store.read("First note.md").isEmpty else {
+                      try store.read("Work/New note.md") == "Nested draft",
+                      try store.read("First note.md") == "# Start here" else {
                     throw NoteError("Unexpected Markdown file contents.")
                 }
                 finishSmoke(nil)
@@ -338,7 +396,7 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
             FileHandle.standardError.write(Data("Smoke test failed: \(error)\n".utf8))
             exit(1)
         }
-        print("Smoke test passed: first-launch New Note, multi-cursor, Burmese text, preview, shortcuts, autosave, folder notes, search, and conflict protection")
+        print("Smoke test passed: write before saving, cancel first save, multi-cursor, Burmese text, preview, shortcuts, autosave, folder notes, search, and conflict protection")
         exit(0)
     }
 }
