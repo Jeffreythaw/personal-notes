@@ -7,6 +7,44 @@ struct NoteError: LocalizedError {
     init(_ message: String) { errorDescription = message }
 }
 
+enum TextEncoding: String, CaseIterable {
+    case utf8
+    case utf8BOM = "utf8-bom"
+    case utf16LE = "utf16-le"
+    case utf16BE = "utf16-be"
+
+    var title: String {
+        switch self {
+        case .utf8: "UTF-8"
+        case .utf8BOM: "UTF-8 with BOM"
+        case .utf16LE: "UTF-16 Little Endian"
+        case .utf16BE: "UTF-16 Big Endian"
+        }
+    }
+
+    var encoding: String.Encoding {
+        switch self {
+        case .utf8, .utf8BOM: .utf8
+        case .utf16LE: .utf16LittleEndian
+        case .utf16BE: .utf16BigEndian
+        }
+    }
+
+    var bom: [UInt8] {
+        switch self {
+        case .utf8: []
+        case .utf8BOM: [0xEF, 0xBB, 0xBF]
+        case .utf16LE: [0xFF, 0xFE]
+        case .utf16BE: [0xFE, 0xFF]
+        }
+    }
+
+    func encode(_ text: String) throws -> Data {
+        guard let data = text.data(using: encoding) else { throw NoteError("Could not encode the text.") }
+        return Data(bom) + data
+    }
+}
+
 final class NotebookStore {
     private let files = FileManager.default
     private let defaults = UserDefaults.standard
@@ -115,7 +153,7 @@ final class NotebookStore {
 
     func read(_ path: String) throws -> String { try readFile(documentURL(path)).text }
 
-    private func readFile(_ url: URL) throws -> (text: String, encoding: String.Encoding, bom: [UInt8]) {
+    private func readFile(_ url: URL) throws -> (text: String, format: TextEncoding) {
         guard try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]).isRegularFile == true,
               (try? files.destinationOfSymbolicLink(atPath: url.path)) == nil,
               url.path == url.resolvingSymlinksInPath().path else {
@@ -126,30 +164,26 @@ final class NotebookStore {
             throw NoteError("WE Notes opens text and source files. This file needs a document or media viewer.")
         }
         let data = try Data(contentsOf: url)
-        let markers: [([UInt8], String.Encoding)] = [
-            ([0xEF, 0xBB, 0xBF], .utf8), ([0xFF, 0xFE], .utf16LittleEndian), ([0xFE, 0xFF], .utf16BigEndian)
-        ]
-        let (bom, encoding) = markers.first { data.starts(with: $0.0) } ?? ([], .utf8)
-        guard let text = String(data: data.dropFirst(bom.count), encoding: encoding),
+        let format = TextEncoding.allCases.first { !$0.bom.isEmpty && data.starts(with: $0.bom) } ?? .utf8
+        guard let text = String(data: data.dropFirst(format.bom.count), encoding: format.encoding),
               !text.unicodeScalars.contains(where: {
                   $0.value < 32 && ![9, 10, 12, 13].contains($0.value)
               }) else {
             throw NoteError("This file is not UTF-8 or UTF-16 text.")
         }
-        return (text, encoding, bom)
+        return (text, format)
     }
 
-    func save(_ path: String, expected: String, text: String) throws {
+    func save(_ path: String, expected: String, text: String, format: TextEncoding? = nil) throws {
         let url = try documentURL(path)
         let current = try readFile(url)
         guard current.text.utf8.elementsEqual(expected.utf8) else {
             throw NoteError("The file changed on disk: \(url.lastPathComponent). Use Save As to keep both versions.")
         }
-        guard let data = text.data(using: current.encoding) else { throw NoteError("Could not encode the text.") }
-        try (Data(current.bom) + data).write(to: url, options: .atomic)
+        try (format ?? current.format).encode(text).write(to: url, options: .atomic)
     }
 
-    func saveNew(_ destination: URL, text: String, remember: Bool = true) throws -> [String: Any] {
+    func saveNew(_ destination: URL, text: String, format: TextEncoding = .utf8, remember: Bool = true) throws -> [String: Any] {
         let parent = destination.deletingLastPathComponent().resolvingSymlinksInPath()
         let basename = destination.lastPathComponent
         let filename = destination.pathExtension.isEmpty && !basename.hasPrefix(".") ? basename + ".md" : basename
@@ -161,7 +195,7 @@ final class NotebookStore {
         }
         let folder = root ?? parent
         var paths = try notePaths(in: folder)
-        try Data(text.utf8).write(to: url, options: .withoutOverwriting)
+        try format.encode(text).write(to: url, options: .withoutOverwriting)
         let path = try documentKey(url, folder: folder)
         if !path.hasPrefix("file:"), Self.textExtensions.contains(url.pathExtension.lowercased()) {
             paths.append(path)
@@ -292,6 +326,14 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
             menu.addItem(item)
         }
 
+        func submenu(_ parent: NSMenu, _ title: String) -> NSMenu {
+            let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            let child = NSMenu(title: title)
+            item.submenu = child
+            parent.addItem(item)
+            return child
+        }
+
         let applicationMenu = menu("WE Notes")
         applicationMenu.addItem(withTitle: "About WE Notes", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         applicationMenu.addItem(.separator())
@@ -306,6 +348,10 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
         command(file, "Save", "save", "s")
         command(file, "Save As…", "saveAs", "s", modifiers: [.command, .shift])
         command(file, "Save All", "saveAll", "s", modifiers: [.command, .option])
+        let encodings = submenu(file, "Save with Encoding")
+        for encoding in TextEncoding.allCases {
+            command(encodings, encoding.title, "encoding-\(encoding.rawValue)")
+        }
         file.addItem(.separator())
         command(file, "Close Tab", "close", "w")
         command(file, "Reload File from Disk…", "reload")
@@ -322,6 +368,12 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
         command(edit, "Move Line Up", "moveLineUp")
         command(edit, "Move Line Down", "moveLineDown")
         command(edit, "Toggle Comment", "toggleComment", "/")
+        edit.addItem(.separator())
+        command(edit, "Wrap Paragraph at 80 Columns", "wrapParagraph")
+        let convert = submenu(edit, "Convert Case")
+        command(convert, "Uppercase", "uppercase")
+        command(convert, "Lowercase", "lowercase")
+        command(convert, "Title Case", "titlecase")
 
         let selection = menu("Selection")
         selection.addItem(withTitle: "Select All", action: #selector(NSResponder.selectAll(_:)), keyEquivalent: "a")
@@ -430,8 +482,14 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
             return
         }
         if smokeTest, action == "testMenu", let name = body["name"] as? String {
-            let item = NSApp.mainMenu?.items.compactMap(\.submenu).flatMap(\.items)
-                .first { $0.representedObject as? String == name }
+            func find(in menu: NSMenu) -> NSMenuItem? {
+                for item in menu.items {
+                    if item.representedObject as? String == name { return item }
+                    if let child = item.submenu, let item = find(in: child) { return item }
+                }
+                return nil
+            }
+            let item = NSApp.mainMenu.flatMap { find(in: $0) }
             if let item, let action = item.action {
                 reply(NSApp.sendAction(action, to: item.target, from: item), nil)
             } else {
@@ -457,8 +515,16 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
             }
             return
         }
+        func requestedEncoding() throws -> TextEncoding? {
+            guard let value = body["encoding"] else { return nil }
+            guard let name = value as? String, let encoding = TextEncoding(rawValue: name) else {
+                throw NoteError("Unsupported text encoding.")
+            }
+            return encoding
+        }
         if action == "saveNew", let name = body["name"] as? String, let text = body["text"] as? String {
-            saveNewNote(name: name, text: text, reply: reply)
+            do { saveNewNote(name: name, text: text, format: try requestedEncoding() ?? .utf8, reply: reply) }
+            catch { reply(nil, error.localizedDescription) }
             return
         }
         if action == "discardDraft", let name = body["name"] as? String {
@@ -486,7 +552,7 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
             case "read":
                 reply(try store.read(string("path")), nil)
             case "save":
-                try store.save(string("path"), expected: string("expected"), text: string("text"))
+                try store.save(string("path"), expected: string("expected"), text: string("text"), format: requestedEncoding())
                 reply(NSNull(), nil)
             case "search":
                 reply(try store.search(string("query")), nil)
@@ -523,7 +589,7 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
         }
     }
 
-    private func saveNewNote(name: String, text: String, reply: @escaping (Any?, String?) -> Void) {
+    private func saveNewNote(name: String, text: String, format: TextEncoding, reply: @escaping (Any?, String?) -> Void) {
         if let smokeFolder {
             smokeSaveRequests += 1
             let filename: String
@@ -533,7 +599,7 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
             case 3: filename = "Work/New note.md"
             default: filename = "Copied.py"
             }
-            do { reply(try store.saveNew(smokeFolder.appendingPathComponent("Notebook").appendingPathComponent(filename), text: text, remember: false), nil) }
+            do { reply(try store.saveNew(smokeFolder.appendingPathComponent("Notebook").appendingPathComponent(filename), text: text, format: format, remember: false), nil) }
             catch { reply(nil, error.localizedDescription) }
             return
         }
@@ -545,7 +611,7 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
         panel.canCreateDirectories = true
         panel.beginSheetModal(for: window) { response in
             guard response == .OK, let destination = panel.url else { reply(NSNull(), nil); return }
-            do { reply(try self.store.saveNew(destination, text: text), nil) }
+            do { reply(try self.store.saveNew(destination, text: text, format: format), nil) }
             catch { reply(nil, error.localizedDescription) }
         }
     }
@@ -573,7 +639,9 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
                     let python = try Data(contentsOf: smokeFolder.appendingPathComponent("Demo.py"))
                     guard json == Data([0xEF, 0xBB, 0xBF]) + Data("{\"enabled\":false}\r\n".utf8),
                           python == Data([0xFF, 0xFE]) + "print('updated')\r\n".data(using: .utf16LittleEndian)!,
-                          try store.read("Copied.py") == "print('updated')\r\n" else {
+                          try store.read("Copied.py") == "print('updated')\r\n",
+                          try Data(contentsOf: smokeFolder.appendingPathComponent("Notebook/Copied.py")) ==
+                              TextEncoding.utf16BE.encode("print('updated')\r\n") else {
                         throw NoteError("Text format, encoding or Save As changed unexpectedly.")
                     }
                 }
@@ -588,7 +656,7 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
             FileHandle.standardError.write(Data("Smoke test failed: \(error)\n".utf8))
             exit(1)
         }
-        print("Smoke test passed: native menus, file opening, encodings, Save As, compact layout, sidebar and preview toggles, write before saving, cancel first save, multi-cursor, Burmese text, preview, shortcuts, autosave, folder notes, search, and conflict protection")
+        print("Smoke test passed: pinned tab bar, contact and syntax colors, paragraph wrap, case conversion, export encoding, native menus, file opening, encodings, Save As, compact layout, sidebar and preview toggles, write before saving, cancel first save, multi-cursor, Burmese text, preview, shortcuts, autosave, folder notes, search, and conflict protection")
         exit(0)
     }
 }

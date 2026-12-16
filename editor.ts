@@ -1,13 +1,15 @@
 import { basicSetup } from "codemirror";
 import { copyLineDown, indentWithTab, moveLineDown, moveLineUp, redo, selectLine, toggleComment, undo } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
-import { LanguageDescription, syntaxHighlighting, defaultHighlightStyle } from "@codemirror/language";
+import { LanguageDescription, syntaxHighlighting } from "@codemirror/language";
 import { findNext, findPrevious, gotoLine, openSearchPanel, selectNextOccurrence, selectSelectionMatches } from "@codemirror/search";
 import { Compartment, EditorState, Prec } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import { languages } from "@codemirror/language-data";
 import MarkdownIt from "markdown-it";
+import { contactHighlights, convertCase, highlightStyle, titleCase, wrapParagraph } from "./editor-tools";
 
+type TextEncoding = "utf8" | "utf8-bom" | "utf16-le" | "utf16-be";
 type Notebook = { name: string; files: string[] };
 type SearchMatch = { path: string; snippet: string };
 type OpenedFile = { path: string; text: string };
@@ -30,7 +32,7 @@ declare global {
     flushNotes: () => Promise<boolean>;
     runMenuCommand: (command: string) => void;
     testDiagnostics?: string[];
-    smokeEditor?: { moveToLine: (line: number) => void };
+    smokeEditor?: { moveToLine: (line: number) => void; setText: (text: string) => void; selectAll: () => void };
   }
 }
 
@@ -90,6 +92,13 @@ if (window.testDiagnostics) {
       view.focus();
       view.dispatch({ selection: { anchor: view.state.doc.line(line).from } });
     },
+    setText(text) {
+      view.focus();
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: view.state.toText(text) } });
+    },
+    selectAll() {
+      view.dispatch({ selection: { anchor: 0, head: view.state.doc.length } });
+    },
   };
 }
 
@@ -125,7 +134,8 @@ function createState(text: string) {
         ".cm-cursor, .cm-dropCursor": { borderLeftColor: "#b6f0d3" },
         "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection": { background: "#455b66" },
       }, { dark: true }),
-      syntaxHighlighting(defaultHighlightStyle),
+      syntaxHighlighting(highlightStyle),
+      contactHighlights,
       syntax.of([]),
       EditorView.contentAttributes.of({ "aria-label": "Markdown source", spellcheck: "false" }),
       EditorView.updateListener.of(update => {
@@ -158,7 +168,7 @@ function configureSyntax(note: Note) {
     else note.state = note.state.update({ effects }).state;
   };
   if (isMarkdown(path)) {
-    apply(markdown());
+    apply(markdown({ codeLanguages: languages }));
   } else {
     apply([]);
     void languageFor(path)?.load().then(apply).catch(() => {});
@@ -233,13 +243,13 @@ function noteText(note: Note) {
   return note.state.sliceDoc();
 }
 
-async function save(note: Note): Promise<void> {
+async function save(note: Note, encoding?: TextEncoding): Promise<void> {
   if (note.path === null) return;
   window.clearTimeout(note.timer);
   while (note.saving) await note.saving;
   const text = noteText(note);
-  if (text === note.savedEditorText) return;
-  const job = native<void>("save", { path: note.path, text, expected: note.saved });
+  if (text === note.savedEditorText && !encoding) return;
+  const job = native<void>("save", { path: note.path, text, expected: note.saved, ...(encoding ? { encoding } : {}) });
   note.saving = job.then(() => {
     note.saved = text;
     note.savedEditorText = text;
@@ -262,11 +272,11 @@ function scheduleSave(note: Note) {
   note.timer = window.setTimeout(() => { void save(note).catch(problem); }, 550);
 }
 
-async function saveActiveNote(saveAs = false) {
+async function saveActiveNote(saveAs = false, encoding?: TextEncoding) {
   const note = active;
   if (!note || switching || picker.open) return;
   if (note.path !== null && !saveAs) {
-    await save(note).catch(problem);
+    await save(note, encoding).catch(problem);
     return;
   }
 
@@ -276,7 +286,9 @@ async function saveActiveNote(saveAs = false) {
   try {
     await note.saving?.catch(() => {});
     const name = note.path?.split("/").at(-1) ?? note.label + ".md";
-    const result = await native<{ path: string; notebook: Notebook } | null>("saveNew", { name, text });
+    const result = await native<{ path: string; notebook: Notebook } | null>(
+      "saveNew", { name, text, ...(encoding ? { encoding } : {}) },
+    );
     if (!result) return;
     notebook = result.notebook;
     tabs.delete(note.id);
@@ -608,6 +620,14 @@ const commands: Choice[] = [
   { label: "Save Note", hint: "⌘S", run: () => { void saveActiveNote(); } },
   { label: "Save As", hint: "⌘⇧S", run: () => { void saveActiveNote(true); } },
   { label: "Toggle Word Wrap", run: toggleWrap },
+  { label: "Wrap Paragraph at 80 Columns", run: () => { if (active) wrapCurrentParagraph(); } },
+  { label: "Convert to Uppercase", run: () => { if (active) changeCase(text => text.toUpperCase()); } },
+  { label: "Convert to Lowercase", run: () => { if (active) changeCase(text => text.toLowerCase()); } },
+  { label: "Convert to Title Case", run: () => { if (active) changeCase(titleCase); } },
+  { label: "Save with Encoding: UTF-8", run: () => { void saveActiveNote(false, "utf8"); } },
+  { label: "Save with Encoding: UTF-8 BOM", run: () => { void saveActiveNote(false, "utf8-bom"); } },
+  { label: "Save with Encoding: UTF-16 LE", run: () => { void saveActiveNote(false, "utf16-le"); } },
+  { label: "Save with Encoding: UTF-16 BE", run: () => { void saveActiveNote(false, "utf16-be"); } },
   { label: "Close Tab", hint: "⌘W", run: () => { void closeNote(); } },
   { label: "Reload Note from Disk…", run: () => { if (active?.path) showPicker("reload"); } },
   { label: "Refresh Notebook Files", run: () => { void refreshNotebook(); } },
@@ -755,6 +775,20 @@ function cycleTab(direction: number) {
   showNote(notes[(notes.indexOf(active) + direction + notes.length) % notes.length]);
 }
 
+function changeCase(transform: (text: string) => string) {
+  if (!convertCase(view, transform)) report("Select the text you want to convert.");
+  view.focus();
+}
+
+function wrapCurrentParagraph() {
+  if (active?.path && languageFor(active.path)) {
+    report("Wrap Paragraph is available for prose in Markdown and plain text.");
+    return;
+  }
+  if (!wrapParagraph(view)) report("Place the cursor in a prose paragraph to wrap it.");
+  view.focus();
+}
+
 const editorCommands: Record<string, (editor: EditorView) => boolean> = {
   undo, redo, moveLineUp, moveLineDown, toggleComment, selectLine, findNext, findPrevious,
   duplicateLine: copyLineDown,
@@ -770,6 +804,10 @@ const menuCommands: Record<string, () => void> = {
   openNotebook: () => { void chooseNotebook(); },
   save: () => { void saveActiveNote(); },
   saveAs: () => { void saveActiveNote(true); },
+  "encoding-utf8": () => { void saveActiveNote(false, "utf8"); },
+  "encoding-utf8-bom": () => { void saveActiveNote(false, "utf8-bom"); },
+  "encoding-utf16-le": () => { void saveActiveNote(false, "utf16-le"); },
+  "encoding-utf16-be": () => { void saveActiveNote(false, "utf16-be"); },
   saveAll: () => {
     void flush().then(saved => {
       if (!saved) return;
@@ -783,6 +821,10 @@ const menuCommands: Record<string, () => void> = {
   sidebar: toggleSidebar,
   preview: togglePreview,
   wrap: toggleWrap,
+  wrapParagraph: () => { if (active) wrapCurrentParagraph(); },
+  uppercase: () => { if (active) changeCase(text => text.toUpperCase()); },
+  lowercase: () => { if (active) changeCase(text => text.toLowerCase()); },
+  titlecase: () => { if (active) changeCase(titleCase); },
   quickOpen: () => showPicker("files"),
   palette: () => showPicker("commands"),
   findFiles: () => showPicker("contents"),

@@ -116,5 +116,52 @@ replaceLine("print('updated')\r\n");
 await wait(() => document.querySelector('#status').textContent === 'Saved to disk');
 if (!await menu('saveAs')) throw new Error('File menu did not invoke Save As');
 await wait(() => document.querySelector('.tab.active button')?.textContent === 'Copied.py');
+document.querySelector('.tab.active .tab-title').click();
+if (!await menu('encoding-utf16-be')) throw new Error('Missing Save with Encoding item');
+await wait(() => document.querySelector('#status').textContent === 'Saved to disk');
+
+if (!await menu('new')) throw new Error('Missing New Note menu item');
+await wait(() => document.querySelector('.tab.active button')?.textContent === 'Untitled 3');
+const patchEditor = window.smokeEditor;
+const barTop = bar.getBoundingClientRect().top;
+const footerBottom = document.querySelector('footer').getBoundingClientRect().bottom;
+patchEditor.setText(Array.from({ length: 230 }, (_, index) => 'Long note line ' + (index + 1)).join('\n'));
+const scroller = document.querySelector('.cm-scroller');
+await wait(() => scroller.scrollHeight > scroller.clientHeight + 500);
+scroller.scrollTop = 500;
+await wait(() => scroller.scrollTop >= 450);
+window.scrollTo(0, 500);
+if (window.scrollY !== 0 || document.scrollingElement.scrollHeight > document.scrollingElement.clientHeight ||
+    bar.getBoundingClientRect().top !== barTop || document.querySelector('footer').getBoundingClientRect().bottom !== footerBottom) {
+  throw new Error('Long editor content moved the app chrome');
+}
+
+const fence = String.fromCharCode(96).repeat(3);
+patchEditor.setText('# Heading\n\nhttps://example.com/path notes@example.org +65 9123 4567\n\n' +
+  fence + 'python\nif True:\n    print("example")\n' + fence);
+patchEditor.moveToLine(1);
+await wait(() => document.querySelector('#editor .syntax-heading') &&
+  document.querySelector('#editor .contact-url')?.textContent === 'https://example.com/path' &&
+  document.querySelector('#editor .contact-email')?.textContent === 'notes@example.org' &&
+  document.querySelector('#editor .contact-phone')?.textContent === '+65 9123 4567' &&
+  document.querySelector('#editor .syntax-keyword')?.textContent === 'if');
+
+patchEditor.setText('sample ' + 'word '.repeat(27).trim() + '\n\nKeep this paragraph.');
+patchEditor.moveToLine(1);
+if (!await menu('wrapParagraph')) throw new Error('Missing paragraph wrapping item');
+await wait(() => document.querySelectorAll('#editor .cm-line').length === 4);
+const lines = [...document.querySelectorAll('#editor .cm-line')].map(line => line.textContent);
+if (lines.at(-1) !== 'Keep this paragraph.' || lines.slice(0, -2).some(line => line.length > 80)) {
+  throw new Error('Paragraph reflow did not preserve its boundary or column width');
+}
+patchEditor.setText('hello world မြန်မာ');
+patchEditor.selectAll();
+if (!await menu('uppercase')) throw new Error('Missing uppercase menu item');
+await wait(() => document.querySelector('#editor .cm-line')?.textContent === 'HELLO WORLD မြန်မာ');
+if (!await menu('titlecase')) throw new Error('Missing title case menu item');
+await wait(() => document.querySelector('#editor .cm-line')?.textContent === 'Hello World မြန်မာ');
+patchEditor.setText('');
+if (!await menu('close')) throw new Error('Missing Close Tab menu item');
+await wait(() => document.querySelector('.tab.active button')?.textContent === 'Copied.py');
 if (!await window.flushNotes()) throw new Error('Flush on quit');
 return true;

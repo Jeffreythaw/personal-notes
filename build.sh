@@ -14,7 +14,7 @@ if [[ -e "$archive" ]]; then
     exit 1
 fi
 
-cp "$source_dir"/{package.json,package-lock.json,tsconfig.json,editor.ts,Notes.swift} "$work/"
+cp "$source_dir"/{package.json,package-lock.json,tsconfig.json,editor.ts,editor-tools.ts,Notes.swift} "$work/"
 cp -R "$source_dir/web" "$work/web"
 cd "$work"
 npm ci --no-audit --no-fund

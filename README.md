@@ -21,7 +21,7 @@ The [original v0.1.0 Apple silicon ZIP](https://github.com/Jeffreythaw/personal-
 
 Click **New Note** or press `⌘N` and start typing in the **Untitled** tab. Press `⌘S` when you want to name and save it. The save dialog starts in your notebook folder when one is open. You can choose a different location for a standalone file. If this is your first saved note, its parent folder becomes your notebook.
 
-The compact tab bar keeps the editor wide and retains each note’s selection and undo history. The notebook sidebar and Markdown preview start hidden. Click **Notebook** to show your folders and **Preview** to read formatted Markdown alongside the source. Open files autosave edits after a short pause. Use **File → Save As…** when you want to edit a separate copy. If another application changes a note on disk after you open it, WE Notes reports the conflict and keeps the editor contents available to copy. After saving a separate copy, run **Reload Note from Disk…** from the Command Palette to reopen the version on disk. The app remembers the notebook folder across launches.
+The tab bar stays visible while the editor scrolls and retains each note’s selection and undo history. The notebook sidebar and Markdown preview start hidden. Click **Notebook** to show your folders and **Preview** to read formatted Markdown alongside the source. Open files autosave edits after a short pause. Use **File → Save As…** when you want to edit a separate copy. If another application changes a note on disk after you open it, WE Notes reports the conflict and keeps the editor contents available to copy. After saving a separate copy, run **Reload Note from Disk…** from the Command Palette to reopen the version on disk. The app remembers the notebook folder across launches.
 
 | Shortcut | Action |
 | --- | --- |
@@ -45,7 +45,7 @@ The compact tab bar keeps the editor wide and retains each note’s selection an
 
 ## File formats
 
-Use **File → Open Files…** to open one or more files from any folder. Alongside Markdown and plain text, that includes CSV, TSV, JSON, YAML, TOML, INI, XML, HTML, CSS, JavaScript, TypeScript, Python, SQL, shell scripts, and common programming languages. Syntax highlighting follows the filename when a language is recognized. The editor supports UTF-8 and UTF-16 with a byte order mark and preserves the encoding of existing files. PDF and Office documents require a document viewer.
+Use **File → Open Files…** to open one or more files from any folder. Alongside Markdown and plain text, that includes CSV, TSV, JSON, YAML, TOML, INI, XML, HTML, CSS, JavaScript, TypeScript, Python, SQL, shell scripts, and common programming languages. Syntax highlighting follows the filename when a language is recognized. The editor supports UTF-8 and UTF-16 with a byte order mark and preserves the encoding of existing files. Use **File → Save with Encoding** to switch between UTF-8, UTF-8 with BOM, and UTF-16 LE or BE. Syntax colors apply to source files and Markdown code blocks with a language label. The editor highlights website addresses, email addresses, and phone numbers as you type. **Edit → Wrap Paragraph at 80 Columns** reflows prose around the cursor. **Edit → Convert Case** changes the selected text. PDF and Office documents require a document viewer.
 
 ## Build and verify
 
