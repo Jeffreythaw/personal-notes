@@ -1,3 +1,4 @@
+import { exportRows } from "./export-table";
 import { basicSetup } from "codemirror";
 import { copyLineDown, indentWithTab, moveLineDown, moveLineUp, redo, selectLine, toggleComment, undo } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
@@ -37,16 +38,17 @@ type Note = {
   missing?: boolean;
 };
 type Choice = { label: string; hint?: string; run: () => void };
-type PickerMode = "files" | "commands" | "contents" | "reload" | "syntax";
+type PickerMode = "history" | "files" | "commands" | "contents" | "reload" | "syntax";
 
 declare global {
   interface Window {
     webkit: { messageHandlers: { notes: { postMessage(body: object): Promise<unknown> } } };
+    keepDrafts: () => Promise<void>;
     flushNotes: () => Promise<boolean>;
     diskChanged: () => void;
     runMenuCommand: (command: string) => void;
     testDiagnostics?: string[];
-    smokeEditor?: { moveToLine: (line: number) => void; setText: (text: string) => void; selectAll: () => void };
+    smokeEditor?: { restart: () => Promise<void>; moveToLine: (line: number) => void; setText: (text: string) => void; selectAll: () => void };
   }
 }
 
@@ -120,6 +122,13 @@ const view = new EditorView({ parent: element("editor") });
 const minimap = new Minimap(element("minimap"), element<HTMLCanvasElement>("minimap-canvas"), element("minimap-viewport"), view);
 if (window.testDiagnostics) {
   window.smokeEditor = {
+    async restart() {
+      restoring = true;
+      for (const note of tabs.values()) window.clearTimeout(note.timer);
+      tabs.clear();
+      active = undefined;
+      await start();
+    },
     moveToLine(line) {
       view.focus();
       view.dispatch({ selection: { anchor: view.state.doc.line(line).from } });
@@ -173,6 +182,7 @@ function createState(text: string) {
       EditorView.updateListener.of(update => {
         if (!active) return;
         active.state = update.state;
+        if (update.docChanged || update.selectionSet) scheduleSnapshot();
         showPosition();
         if (update.docChanged || update.geometryChanged || update.viewportChanged) minimap.refresh();
         if (!update.docChanged) return;
@@ -325,6 +335,7 @@ function toggleSidebar() {
     if (active) view.focus();
     else sidebarButton.focus();
   }
+  scheduleSnapshot();
   notebookSidebar.hidden = !show;
   workspace.classList.toggle("sidebar-hidden", !show);
   sidebarButton.setAttribute("aria-expanded", String(show));
@@ -332,6 +343,7 @@ function toggleSidebar() {
 
 function togglePreview() {
   if (!active) return;
+  scheduleSnapshot();
   previewVisible = !previewVisible;
   updatePreview();
 }
@@ -406,6 +418,7 @@ async function save(note: Note, encoding?: TextEncoding): Promise<void> {
   note.saving = job.then(() => {
     note.saved = text;
     note.savedEditorText = text;
+    scheduleSnapshot();
     note.diskConflict = undefined;
     note.missing = false;
   });
@@ -454,6 +467,7 @@ async function saveActiveNote(saveAs = false, encoding?: TextEncoding) {
     note.path = result.path;
     note.saved = text;
     note.savedEditorText = text;
+    scheduleSnapshot();
     tabs.set(note.id, note);
     renderNotebook();
     showNote(note);
@@ -478,12 +492,20 @@ async function flush(): Promise<boolean> {
   }
 }
 
+window.keepDrafts = async () => {
+  if (switching || restoring) throw new Error("Wait for the current operation to finish.");
+  workspace.inert = true;
+  try { await snapshot(); }
+  finally { workspace.inert = false; }
+};
+
 window.flushNotes = async () => {
-  if (switching) return false;
+  if (switching || restoring) return false;
   switching = true;
   workspace.inert = true;
   try {
     const saved = await flush();
+    await snapshot().catch(problem);
     const draft = Array.from(tabs.values()).find(note => note.path === null && noteText(note) !== "");
     if (draft) {
       showNote(draft);
@@ -500,6 +522,7 @@ window.flushNotes = async () => {
 
 function showNote(note?: Note) {
   active = note;
+  scheduleSnapshot();
   empty.hidden = Boolean(note);
   panes.hidden = !note;
   if (note) {
@@ -589,6 +612,7 @@ async function closeNote(note = active) {
     tabs.delete(note.id);
     if (active === note) showNote(Array.from(tabs.values()).at(-1));
     else renderTabs();
+    await snapshot();
   } catch (error) {
     problem(error);
   }
@@ -940,7 +964,7 @@ function updatePicker() {
     }, 160);
     return;
   }
-  const options = mode === "commands" ? commands : mode === "syntax" ? syntaxChoices() : (notebook?.files ?? []).map(path => ({
+  const options = mode === "history" ? historyChoices : mode === "commands" ? commands : mode === "syntax" ? syntaxChoices() : (notebook?.files ?? []).map(path => ({
     label: path, run: () => { void openNote(path); },
   }));
   const results = options.map(option => ({ option, score: fuzzyScore(option.label, input) }))
@@ -968,10 +992,10 @@ function syntaxChoices(): Choice[] {
 }
 
 function showPicker(nextMode: PickerMode) {
-  if (switching || (nextMode === "syntax" ? !active : !notebook && nextMode !== "commands")) return;
+  if (switching || (nextMode === "syntax" || nextMode === "history" ? !active : !notebook && nextMode !== "commands")) return;
   mode = nextMode;
   pickerLabel.textContent = {
-    files: "Quick Open", commands: "Command Palette", contents: "Search All Notes",
+    history: "Version History · Open as a new draft", files: "Quick Open", commands: "Command Palette", contents: "Search All Notes",
     reload: "Reload Note from Disk", syntax: "Choose Syntax",
   }[mode];
   createButton.hidden = mode !== "reload";
@@ -1060,7 +1084,23 @@ const editorCommands: Record<string, (editor: EditorView) => boolean> = {
   goToLine: gotoLine,
 };
 
+async function exportNote(kind: "pdf" | "docx" | "xlsx" | "print") {
+  if (!active) return report("Open a note first.");
+  const title = active.path?.split("/").at(-1) ?? active.label;
+  const text = active.state.doc.toString();
+  try {
+    const rows = kind === "xlsx" ? exportRows(text, title, syntaxFor(active) === "Markdown") : [];
+    const saved = await native<boolean>("export", { kind, title, text, rows });
+    if (saved) report(kind === "print" ? "Print job submitted" : "Exported " + kind.toUpperCase());
+  } catch (error) { problem(error); }
+}
+
 const menuCommands: Record<string, () => void> = {
+  pdf: () => { void exportNote("pdf"); },
+  docx: () => { void exportNote("docx"); },
+  xlsx: () => { void exportNote("xlsx"); },
+  print: () => { void exportNote("print"); },
+  history: () => { void showHistory().catch(problem); },
   new: requestNewNote,
   openFiles: () => { void openFiles(); },
   openNotebook: () => { void chooseNotebook(); },
@@ -1125,16 +1165,99 @@ document.addEventListener("keydown", event => {
   window.runMenuCommand(command);
 }, { capture: true });
 
+type SessionTab = { path: string | null; label: string; cursor: number; draft?: string; document?: OpenedFile };
+type Session = { tabs: SessionTab[]; selected: number; preview: boolean; sidebar: boolean };
+let snapshotTimer: number | undefined;
+let restoring = true;
+
+function scheduleSnapshot() {
+  if (restoring || snapshotTimer !== undefined) return;
+  snapshotTimer = window.setTimeout(() => { void snapshot().catch(problem); }, 200);
+}
+
+async function snapshot() {
+  window.clearTimeout(snapshotTimer);
+  snapshotTimer = undefined;
+  if (restoring) return;
+  const notes = [...tabs.values()];
+  const state: Session = {
+    selected: active ? notes.indexOf(active) : -1, preview: previewVisible, sidebar: !notebookSidebar.hidden,
+    tabs: notes.map(note => {
+      const text = noteText(note);
+      return { path: note.path, label: note.label, cursor: note.state.selection.main.head,
+        ...(note.path === null || text !== note.savedEditorText ? { draft: text } : {}) };
+    }),
+  };
+  await native<void>("snapshot", { state });
+}
+
+function detached(label: string, text: string) {
+  const id = "draft:" + ++untitledCount;
+  const note: Note = { id, label, path: null, state: createState(text), saved: "", savedEditorText: "" };
+  tabs.set(id, note);
+  showNote(note);
+  configureSyntax(note);
+  return note;
+}
+
+function restoreTabs(session: Session) {
+  let selected: Note | undefined;
+  let missing = 0, recovered = 0;
+  previewVisible = session.preview;
+  if (session.sidebar === notebookSidebar.hidden) toggleSidebar();
+  session.tabs.forEach((item, index) => {
+    let note: Note | undefined;
+    if (item.document) {
+      openDocument(item.document);
+      note = tabs.get(item.document.path);
+    } else if (item.path !== null) missing++;
+    if (item.draft !== undefined && (!note || item.draft !== note.savedEditorText)) {
+      note = detached(item.path ? "Recovered · " + item.label : item.label, item.draft);
+      recovered++;
+    }
+    if (!note) return;
+    const anchor = Math.min(item.cursor, note.state.doc.length);
+    note.state = note.state.update({ selection: { anchor } }).state;
+    if (index === session.selected) selected = note;
+  });
+  showNote(selected ?? active);
+  if (active) view.dispatch({ scrollIntoView: true });
+  if (missing || recovered) report(`Recovered drafts: ${recovered} · Unavailable files: ${missing}`, missing > 0);
+}
+
+let historyChoices: Choice[] = [];
+async function showHistory() {
+  const note = active;
+  if (!note?.path) return report("Save this note first to start version history.");
+  const path = note.path;
+  const entries = await native<{time: number; text: string}[]>("history", { path });
+  if (note !== active || note.path !== path || switching) return;
+  if (!entries.length) return report("No earlier versions saved yet.");
+  historyChoices = entries.map(({time, text}) => ({
+    label: new Date(time).toLocaleString() + " · " + text.slice(0, 55).replace(/\s+/g, " "),
+    hint: "Open copy",
+    run: () => detached("Version · " + note.label, text),
+  }));
+  showPicker("history");
+}
+
 async function start() {
+  let session: Session | null = null;
+  workspace.inert = true;
   try {
     notebook = await native<Notebook | null>("startup");
+    session = await native<Session | null>("restore");
+    if (session) restoreTabs(session);
   } catch (error) {
     problem(error);
   } finally {
     renderNotebook();
     switching = false;
+    restoring = false;
+    workspace.inert = false;
+    if (active) view.focus();
   }
-  if (notebook?.files[0]) await openNote(notebook.files[0]);
+  if (!session && notebook?.files[0]) await openNote(notebook.files[0]);
 }
 
 renderNotebook();

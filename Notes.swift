@@ -45,6 +45,64 @@ enum TextEncoding: String, CaseIterable {
     }
 }
 
+@MainActor
+private final class SaveOptions: NSObject {
+    private weak var panel: NSSavePanel?
+    let formats = NSPopUpButton(frame: .zero, pullsDown: false)
+    let encodings = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let extensions: [String]
+    private let labels = [
+        "md": "Markdown", "txt": "Plain Text", "csv": "CSV", "tsv": "Tab-separated Text",
+        "json": "JSON", "html": "HTML Source", "py": "Python", "js": "JavaScript",
+        "ts": "TypeScript", "cs": "C#", "cpp": "C++", "swift": "Swift", "sh": "Shell Script"
+    ]
+
+    init(panel: NSSavePanel, encoding: TextEncoding) {
+        self.panel = panel
+        let common = ["md", "txt", "csv", "tsv", "json", "html", "py", "js", "ts", "cs", "cpp", "swift"]
+        extensions = common + NotebookStore.textExtensions.subtracting(common).sorted()
+        super.init()
+        formats.addItem(withTitle: "From filename (default .md)")
+        for ext in extensions {
+            formats.addItem(withTitle: "\(labels[ext] ?? ext.uppercased()) (.\(ext))")
+        }
+        formats.target = self
+        formats.action = #selector(changeFormat)
+        encodings.addItems(withTitles: TextEncoding.allCases.map(\.title))
+        encodings.selectItem(withTitle: encoding.title)
+        // Keep a stable accessory size while the remote save panel updates its layout.
+        let accessory = NSView(frame: NSRect(x: 0, y: 0, width: 375, height: 72))
+        for (title, control, y) in [("File format:", formats, 39), ("Text encoding:", encodings, 7)] {
+            let label = NSTextField(labelWithString: title)
+            label.alignment = .right
+            label.frame = NSRect(x: 0, y: y + 4, width: 110, height: 20)
+            control.frame = NSRect(x: 116, y: y, width: 250, height: 26)
+            accessory.addSubview(label)
+            accessory.addSubview(control)
+        }
+        panel.accessoryView = accessory
+        panel.isExtensionHidden = false
+        panel.canSelectHiddenExtension = false
+    }
+
+    var encoding: TextEncoding { TextEncoding.allCases[encodings.indexOfSelectedItem] }
+
+    func filename(_ name: String) -> String {
+        let index = formats.indexOfSelectedItem
+        guard index > 0 else { return name }
+        let ext = extensions[index - 1]
+        let old = (name as NSString).pathExtension.lowercased()
+        if old == ext { return name }
+        let stem = NotebookStore.textExtensions.contains(old) ? (name as NSString).deletingPathExtension : name
+        return stem + "." + ext
+    }
+
+    @objc func changeFormat() {
+        guard let panel else { return }
+        panel.nameFieldStringValue = filename(panel.nameFieldStringValue)
+    }
+}
+
 final class NotebookStore {
     private let files = FileManager.default
     private let defaults = UserDefaults.standard
@@ -54,7 +112,7 @@ final class NotebookStore {
     }
     var onRootChange: ((URL?) -> Void)?
     private var openedFiles: [String: URL] = [:]
-    private static let textExtensions: Set<String> = [
+    fileprivate static let textExtensions: Set<String> = [
         "md", "markdown", "txt", "text", "log", "csv", "tsv", "json", "jsonl", "yaml", "yml",
         "toml", "ini", "conf", "cfg", "xml", "html", "htm", "css", "js", "jsx", "mjs", "ts", "tsx",
         "py", "sql", "sh", "bash", "zsh", "ps1", "c", "h", "cpp", "hpp", "cs", "java", "swift",
@@ -128,7 +186,8 @@ final class NotebookStore {
         return url
     }
 
-    private func documentURL(_ path: String) throws -> URL {
+    var recovery: Recovery!
+    func documentURL(_ path: String) throws -> URL {
         if let url = openedFiles[path] { return url }
         return try noteURL(path)
     }
@@ -185,7 +244,14 @@ final class NotebookStore {
         guard current.text.utf8.elementsEqual(expected.utf8) else {
             throw NoteError("The file changed on disk: \(url.lastPathComponent). Use Save As to keep both versions.")
         }
-        try (format ?? current.format).encode(text).write(to: url, options: .atomic)
+        let data = try (format ?? current.format).encode(text)
+        if !text.utf8.elementsEqual(current.text.utf8) {
+            try recovery.record(url, text: current.text)
+            guard try Self.readFile(url).text.utf8.elementsEqual(expected.utf8) else {
+                throw NoteError("File changed while saving. Use Save As.")
+            }
+        }
+        try data.write(to: url, options: .atomic)
     }
 
     func saveNew(_ destination: URL, text: String, format: TextEncoding = .utf8, remember: Bool = true) throws -> [String: Any] {
@@ -364,6 +430,8 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
             } catch { finishSmoke(error.localizedDescription) }
         }
         store = NotebookStore(restoreLastNotebook: !smokeTest)
+        let base = smokeFolder ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        store.recovery = Recovery(directory: base.appendingPathComponent("WE Notes/Recovery"))
         store.onRootChange = { [weak self] folder in
             MainActor.assumeIsolated { self?.watcher.watch(folder) }
         }
@@ -371,9 +439,32 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
         configureMenu()
         let config = WKWebViewConfiguration()
         if smokeTest {
+            if #available(macOS 14.0, *) { config.preferences.inactiveSchedulingPolicy = .none }
             config.userContentController.addUserScript(WKUserScript(
                 source: """
                 window.testDiagnostics = [];
+                // A locked display can stop WebKit frame delivery. Keep real frames
+                // when available and run each pending smoke callback at most once.
+                (() => {
+                    const request = window.requestAnimationFrame.bind(window);
+                    const cancel = window.cancelAnimationFrame.bind(window);
+                    const pending = new Map();
+                    window.cancelAnimationFrame = id => {
+                        clearTimeout(pending.get(id));
+                        pending.delete(id);
+                        cancel(id);
+                    };
+                    window.requestAnimationFrame = callback => {
+                        const run = time => {
+                            if (!pending.has(id)) return;
+                            window.cancelAnimationFrame(id);
+                            callback(time);
+                        };
+                        const id = request(run);
+                        pending.set(id, setTimeout(() => run(performance.now()), 50));
+                        return id;
+                    };
+                })();
                 window.addEventListener('error', e => window.testDiagnostics.push(e.message || e.target?.src || e.target?.href), true);
                 window.addEventListener('securitypolicyviolation', e => window.testDiagnostics.push(e.violatedDirective + ' ' + e.blockedURI));
                 """, injectionTime: .atDocumentStart, forMainFrameOnly: true
@@ -434,6 +525,7 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
         command(file, "Open Files…", "openFiles", "o")
         command(file, "Open Notebook Folder…", "openNotebook", "o", modifiers: [.command, .shift])
         file.addItem(.separator())
+        command(file, "Version History…", "history", "")
         command(file, "Save", "save", "s")
         command(file, "Save As…", "saveAs", "s", modifiers: [.command, .shift])
         command(file, "Save All", "saveAll", "s", modifiers: [.command, .option])
@@ -441,6 +533,12 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
         for encoding in TextEncoding.allCases {
             command(encodings, encoding.title, "encoding-\(encoding.rawValue)")
         }
+        file.addItem(.separator())
+        let exports = submenu(file, "Export")
+        command(exports, "PDF…", "pdf")
+        command(exports, "Word (.docx)…", "docx")
+        command(exports, "Excel (.xlsx)…", "xlsx")
+        command(file, "Print Preview…", "print", "p", modifiers: [.command, .option])
         file.addItem(.separator())
         command(file, "Close Tab", "close", "w")
         command(file, "Reload File from Disk…", "reload")
@@ -562,12 +660,25 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "Some changes are not saved"
-        alert.informativeText = "Save untitled notes with ⌘S, or use Save As for a file that changed on disk. Quitting now loses the unsaved changes."
+        alert.informativeText = "Save untitled notes with ⌘S, or use Save As for a file that changed on disk. Keep Drafts reopens edits as separate tabs next time. Quit Without Saving clears this session."
         alert.addButton(withTitle: "Keep Editing")
+        alert.addButton(withTitle: "Keep Drafts & Quit")
         let quit = alert.addButton(withTitle: "Quit Without Saving")
         quit.hasDestructiveAction = true
         alert.beginSheetModal(for: window) { response in
-            guard response == .alertSecondButtonReturn else { return }
+            if response == .alertSecondButtonReturn {
+                Task { @MainActor in
+                    do {
+                        _ = try await self.web.callAsyncJavaScript("await window.keepDrafts()", arguments: [:], in: nil, contentWorld: .page)
+                        self.discardOnQuit = true
+                        NSApp.terminate(nil)
+                    } catch { NSApp.presentError(error) }
+                }
+                return
+            }
+            guard response == .alertThirdButtonReturn else { return }
+            do { try self.store.recovery.discard() }
+            catch { NSApp.presentError(error); return }
             self.discardOnQuit = true
             NSApp.terminate(nil)
         }
@@ -636,6 +747,15 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
             }
             return
         }
+        if action == "export", let kind = body["kind"] as? String,
+           let title = body["title"] as? String, let text = body["text"] as? String {
+            let note = NoteExport(title: title, text: text, rows: body["rows"] as? [[String]] ?? [])
+            if smokeTest {
+                do { reply(try !note.data(kind).isEmpty, nil) }
+                catch { reply(nil, error.localizedDescription) }
+            } else { note.present(kind, window: window, reply: reply) }
+            return
+        }
         func requestedEncoding() throws -> TextEncoding? {
             guard let value = body["encoding"] else { return nil }
             guard let name = value as? String, let encoding = TextEncoding(rawValue: name) else {
@@ -666,6 +786,15 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
                 return value
             }
             switch action {
+            case "snapshot":
+                guard !discardOnQuit, let state = body["state"] as? [String: Any] else { reply(NSNull(), nil); return }
+                try store.recovery.snapshot(state, resolve: store.documentURL)
+                reply(NSNull(), nil)
+            case "restore":
+                if let state = try store.recovery.restore(open: store.openFile) { reply(state, nil) }
+                else { reply(NSNull(), nil) }
+            case "history":
+                reply(try store.recovery.versions(store.documentURL(string("path"))), nil)
             case "startup", "list":
                 if action == "startup" { ready = true }
                 if let list = try store.list() { reply(list, nil) }
@@ -773,13 +902,16 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
         }
 
         let panel = NSSavePanel()
-        panel.title = "Save Note"
+        panel.title = "Save As"
         panel.nameFieldStringValue = name
         panel.directoryURL = store.root
         panel.canCreateDirectories = true
+        let options = SaveOptions(panel: panel, encoding: format)
         panel.beginSheetModal(for: window) { response in
             guard response == .OK, let destination = panel.url else { reply(NSNull(), nil); return }
-            do { reply(try self.store.saveNew(destination, text: text, format: format), nil) }
+            let filename = options.filename(destination.lastPathComponent)
+            let target = destination.deletingLastPathComponent().appendingPathComponent(filename)
+            do { reply(try self.store.saveNew(target, text: text, format: options.encoding), nil) }
             catch { reply(nil, error.localizedDescription) }
         }
     }
@@ -795,6 +927,41 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
         }
         Task { @MainActor in
             do {
+                let panel = NSSavePanel()
+                panel.nameFieldStringValue = "Report.v2.md"
+                let options = SaveOptions(panel: panel, encoding: .utf16LE)
+                guard options.encoding == .utf16LE, options.filename("Custom.xyz") == "Custom.xyz" else {
+                    throw NoteError("Save As defaults changed.")
+                }
+                options.formats.selectItem(withTitle: "CSV (.csv)")
+                options.changeFormat()
+                options.encodings.selectItem(withTitle: "UTF-8 with BOM")
+                guard panel.nameFieldStringValue == "Report.v2.csv", options.filename("Report.v2.csv") == "Report.v2.csv",
+                      options.filename("Report.v2") == "Report.v2.csv", let testFolder = smokeFolder else {
+                    throw NoteError("Save As extension selection failed.")
+                }
+                let sample = "name,value\r\nမြန်မာ,1\r\n"
+                let target = testFolder.appendingPathComponent(panel.nameFieldStringValue)
+                let testStore = NotebookStore(restoreLastNotebook: false)
+                _ = try testStore.saveNew(target, text: sample, format: options.encoding, remember: false)
+                guard try Data(contentsOf: target) == Data([0xEF, 0xBB, 0xBF]) + Data(sample.utf8) else {
+                    throw NoteError("Save As encoding failed.")
+                }
+                let export = NoteExport(title: "Sample.csv", text: String(repeating: sample, count: 65),
+                                        rows: [["Code","Text"],["001","မြန်မာ"],["=1+1","A & B"]])
+                let pdf = try export.data("print")
+                guard let pages = CGPDFDocument(CGDataProvider(data: pdf as CFData)!), pages.numberOfPages > 1,
+                      try export.data("docx").starts(with: [80, 75]),
+                      try export.data("xlsx").starts(with: [80, 75]) else {
+                    throw NoteError("Document export failed.")
+                }
+                print("Multi-page PDF, Word and Excel export passed")
+                panel.accessoryView = nil
+                print("Save As format, filename and Burmese UTF-8 BOM test passed")
+                if CommandLine.arguments.contains("--formats-only") {
+                    if let smokeFolder { try? FileManager.default.removeItem(at: smokeFolder) }
+                    exit(0)
+                }
                 _ = try await web.callAsyncJavaScript(script, arguments: [:], in: nil, contentWorld: .page)
                 guard try store.read("Sample.md") == "# Sample\n\nမြန်မာ မြန်မာ\n",
                       try store.read("Windows.md") == "# CRLF\r\n\r\nMyanmar\r\n",
@@ -824,7 +991,7 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
             FileHandle.standardError.write(Data("Smoke test failed: \(error)\n".utf8))
             exit(1)
         }
-        print("Smoke test passed: Burmese Python, JavaScript, C# and C++ explanations, Python Paste Preview, Burmese hook walkthrough, JSON tree, code preview, live IDE syntax and syntax picker, minimap navigation, pinned tab bar, contact and syntax colors, paragraph wrap, case conversion, export encoding, native menus, file opening, encodings, Save As, compact layout, sidebar and preview toggles, write before saving, cancel first save, multi-cursor, Burmese text, preview, shortcuts, autosave, folder notes, search, disk watching, and conflict protection")
+        print("Smoke test passed: Save As formats and encoding, draft recovery, session restore, version history, Burmese Python, JavaScript, C# and C++ explanations, Python Paste Preview, Burmese hook walkthrough, JSON tree, code preview, live IDE syntax and syntax picker, minimap navigation, pinned tab bar, contact and syntax colors, paragraph wrap, case conversion, export encoding, native menus, file opening, encodings, Save As, compact layout, sidebar and preview toggles, write before saving, cancel first save, multi-cursor, Burmese text, preview, shortcuts, autosave, folder notes, search, disk watching, and conflict protection")
         exit(0)
     }
 }

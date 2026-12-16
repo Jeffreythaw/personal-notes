@@ -66,3 +66,23 @@ The desktop shell and picker use Swift/AppKit and WebKit. CodeMirror 6 handles s
 ## License
 
 [MIT](LICENSE). Third-party license notices ship inside the app bundle.
+
+### Recovery and version history (0.2.0)
+
+WE Notes checkpoints open tabs, cursor positions, sidebar and preview state, and unsaved text locally about 200 ms after changes. The last edits before a crash may be missing. On restart, saved files reopen from disk. Unsaved changes reopen in separate drafts so newer disk content stays intact. Use **Keep Drafts & Quit** to resume later. **Quit Without Saving** removes the session, including drafts.
+
+**File → Version History** opens an earlier text version as a new draft. Use Save As to keep a copy. Before overwriting a changed file, WE Notes retains up to 20 previous texts per file path (8 MiB of text, always retaining the newest entry). External app changes are not archived automatically.
+
+Session and history data are local, unencrypted JSON in `~/Library/Application Support/WE Notes/Recovery`. Previous text may remain after you delete or rename a file. To clear all history and drafts, quit the app and remove that directory. Keep separate backups of important notes.
+
+### Save As formats
+
+Press **Shift-Command-S** or save an untitled draft. Keep **From filename** to type your own extension, or select a text or source format to update the filename. Choose UTF-8, UTF-8 with BOM, UTF-16 LE or UTF-16 BE separately. The editor saves the original text. Selecting CSV, JSON or HTML does not convert or validate the content. Choose a new filename to avoid replacing an existing file.
+
+### Export and print (0.2.1)
+
+Use **File → Export** to write a new PDF, Word (.docx) or Excel (.xlsx) file from the active editor, including unsaved edits. Export leaves the note and its save location unchanged. Choose a fresh destination. Existing files are protected.
+
+PDF and Word contain the editor text, including Markdown syntax. PDF uses A4 with a filename header and page numbers. **File → Print Preview** (⌥⌘P) opens the macOS print panel with the same PDF. Quick Open keeps ⌘P.
+
+Excel splits .csv and .tsv files into columns, including quoted multiline cells. Markdown pipe tables are split into cells, with separator rows omitted. Plain lines go in column A. Cells are text to preserve codes and prevent formula evaluation. Formatting uses Segoe UI 10, visible gridlines and 80% zoom.
