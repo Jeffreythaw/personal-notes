@@ -56,32 +56,38 @@ enum Gemini {
         }
     }
 
-    private static func request(_ suffix: String) throws -> URLRequest {
+    private static func request(_ suffix: String, google: Bool) async throws -> URLRequest {
         guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models" + suffix) else {
             throw NoteError("Invalid Gemini endpoint.")
         }
         var request = URLRequest(url: url, timeoutInterval: 90)
-        request.setValue(try key(), forHTTPHeaderField: "x-goog-api-key")
+        if google {
+            let (token, project) = try await GoogleLogin.credentials()
+            request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+            request.setValue(project, forHTTPHeaderField: "x-goog-user-project")
+        } else {
+            request.setValue(try key(), forHTTPHeaderField: "x-goog-api-key")
+        }
         return request
     }
 
     private static func check(_ response: URLResponse) throws {
         switch (response as? HTTPURLResponse)?.statusCode {
         case 200: return
-        case 400, 401, 403: throw NoteError("Check your Gemini key, model and account permissions.")
+        case 400, 401, 403: throw NoteError("Check Gemini credentials, model, project API access and permissions.")
         case 429: throw NoteError("Gemini quota or rate limit reached.")
         default: throw NoteError("Gemini is unavailable. Refresh models and try again.")
         }
     }
 
-    static func models() async throws -> [String] {
+    static func models(google: Bool) async throws -> [String] {
         struct List: Decodable {
             struct Model: Decodable { let name: String; let supportedGenerationMethods: [String]? }
             let models: [Model]?
         }
         let session = URLSession(configuration: .ephemeral, delegate: LocalAI(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
-        let (data, response) = try await session.data(for: request("?pageSize=1000"))
+        let (data, response) = try await session.data(for: request("?pageSize=1000", google: google))
         try check(response)
         return try JSONDecoder().decode(List.self, from: data).models?.compactMap {
             guard $0.name.hasPrefix("models/gemini-"), $0.supportedGenerationMethods?.contains("generateContent") == true,
@@ -109,11 +115,11 @@ enum Gemini {
         return first.content?.parts?.compactMap { $0.thought == true ? nil : $0.text }.joined() ?? ""
     }
 
-    static func chat(model: String, source: String, question: String, history: [[String:String]],
+    static func chat(google: Bool, model: String, source: String, question: String, history: [[String:String]],
                      emit: @escaping @MainActor (String) async throws -> Void) async throws {
         guard model.range(of: "^gemini-[a-zA-Z0-9._-]+$", options: .regularExpression) != nil,
               source.utf8.count <= 12000, question.utf8.count <= 2000 else { throw NoteError("Check model or shorten input.") }
-        var req = try request("/" + model + ":streamGenerateContent?alt=sse")
+        var req = try await request("/" + model + ":streamGenerateContent?alt=sse", google: google)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         var contents: [[String:Any]] = history.suffix(4).map {

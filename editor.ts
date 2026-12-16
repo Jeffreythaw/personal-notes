@@ -1425,8 +1425,11 @@ applyButton.onclick = async () => {
 
 type Turn = {role: "user" | "assistant"; content: string};
 const provider = element<HTMLSelectElement>("ai-provider");
-const cloud = () => provider.value === "gemini";
-const providerName = () => cloud() ? "Google Gemini · Cloud" : "On this Mac · Ollama";
+const google = () => provider.value === "google";
+const cloud = () => google() || provider.value === "gemini";
+let managingLogin = false;
+let googleThreads = new WeakMap<Note, Turn[]>(), googlePrompts = new WeakMap<Note, string>();
+const providerName = () => google() ? "Gemini · Google Login" : cloud() ? "Gemini · API Key" : "On this Mac · Ollama";
 const keyButton = element<HTMLButtonElement>("ai-key");
 const localThreads = new WeakMap<Note, Turn[]>(), cloudThreads = new WeakMap<Note, Turn[]>();
 let threads = localThreads;
@@ -1446,17 +1449,32 @@ const localPrompts = new WeakMap<Note, string>(), cloudPrompts = new WeakMap<Not
 let pendingPrompts = localPrompts;
 provider.onchange = () => {
   if (targetNote) pendingPrompts.set(targetNote, question.value);
-  threads = cloud() ? cloudThreads : localThreads;
-  pendingPrompts = cloud() ? cloudPrompts : localPrompts;
+  threads = google() ? googleThreads : cloud() ? cloudThreads : localThreads;
+  pendingPrompts = google() ? googlePrompts : cloud() ? cloudPrompts : localPrompts;
   question.value = targetNote ? pendingPrompts.get(targetNote) ?? "" : "";
   keyButton.hidden = !cloud();
+  keyButton.textContent = google() ? "Google Login" : "API Key";
   model.replaceChildren();
   renderChat();
   void refreshModels();
 };
 keyButton.onclick = async () => {
-  try { if (await native<boolean>("geminiKey")) await refreshModels(); }
-  catch (error) { aiStatus.textContent = String(error); }
+  if (managingLogin || running) return;
+  managingLogin = true;
+  ++loading;
+  renderChat();
+  aiStatus.textContent = google() ? "Complete Google Login in your browser…" : "Manage API key…";
+  try {
+    const changed = await native<boolean>(google() ? "googleLogin" : "geminiKey");
+    if (changed && google()) {
+      threads = googleThreads = new WeakMap();
+      pendingPrompts = googlePrompts = new WeakMap();
+      question.value = "";
+    }
+    if (changed) model.replaceChildren();
+    await refreshModels();
+  } catch (error) { aiStatus.textContent = String(error); }
+  finally { managingLogin = false; renderChat(); }
 };
 function changeTarget(note?: Note) {
   if (targetNote === note) return;
@@ -1484,11 +1502,11 @@ function renderChat() {
   aiScope();
   log.replaceChildren();
   const busy = !!running;
-  provider.disabled = keyButton.disabled = model.disabled = busy;
+  provider.disabled = keyButton.disabled = model.disabled = busy || managingLogin;
   send.hidden = busy;
   stop.hidden = !busy;
-  for (const control of assistant.querySelectorAll<HTMLButtonElement>("#ai-actions button,#ai-refresh,#ai-clear")) control.disabled = busy;
-  send.disabled = !model.value || !targetNote;
+  for (const control of assistant.querySelectorAll<HTMLButtonElement>("#ai-actions button,#ai-refresh,#ai-clear")) control.disabled = busy || managingLogin;
+  send.disabled = managingLogin || !model.value || !targetNote;
   for (const turn of targetNote && threads.get(targetNote) || []) {
     const p = document.createElement("p");
     p.className = turn.role;
@@ -1508,7 +1526,7 @@ async function refreshModels() {
   const ticket = ++loading;
   aiStatus.textContent = "Checking " + providerName() + "…";
   try {
-    const names = await native<string[]>(cloud() ? "geminiModels" : "models");
+    const names = await native<string[]>(cloud() ? "geminiModels" : "models", {provider:provider.value});
     if (ticket !== loading) return;
     model.replaceChildren(...names.map(name => new Option(name,name)));
     model.value = names.includes(last) ? last : names.find(n => cloud() ? /flash$/.test(n) : n.startsWith("qwen3:4b-instruct")) ?? names[0] ?? "";
@@ -1528,7 +1546,7 @@ function toggleAssistant() {
 }
 async function askAI(prompt = question.value.trim(), label = prompt) {
   const note = targetNote;
-  if (running || !note || !prompt || !model.value) return;
+  if (managingLogin || running || !note || !prompt || !model.value) return;
   const {doc, selection} = note.state;
   const {from,to,empty} = selection.main;
   const source = empty ? doc.toString() : doc.sliceString(from,to);

@@ -517,6 +517,17 @@ if (aiLog.textContent || aiPrompt.value !== 'Cloud question') throw new Error('C
 aiSend.click();
 document.querySelector('#cloud-send').click();
 await wait(() => aiLog.textContent.includes('Gemini test') && aiStop.hidden);
+setOption('ai-provider','google');
+await wait(() => document.querySelector('#ai-model').value === 'gemini-test');
+const login = document.querySelector('#ai-key');
+if (login.hidden || login.textContent !== 'Google Login' || aiLog.textContent || aiPrompt.value) throw new Error('Google isolation failed');
+aiPrompt.value = 'Google test';
+aiSend.click();
+await wait(() => document.querySelector('#cloud-confirm').open);
+document.querySelector('#cloud-send').click();
+await wait(() => aiLog.textContent.includes('Gemini test') && aiStop.hidden);
+login.click();
+await wait(() => !login.disabled && !aiLog.textContent);
 setOption('ai-provider','local');
 await wait(() => document.querySelector('#ai-model').value && aiPrompt.value === 'private draft question');
 if (aiLog.textContent.includes('Gemini test')) throw new Error('Cloud response leaked');

@@ -14,7 +14,7 @@ if [[ -e "$archive" ]]; then
     exit 1
 fi
 
-cp "$source_dir"/{package.json,package-lock.json,tsconfig.json,export-table.ts,editor.ts,editor-tools.ts,hook-explanation.ts,code-preview.ts,minimap.ts,Export.swift,Recovery.swift,Notes.swift,Gemini.swift,LocalAI.swift} "$work/"
+cp "$source_dir"/{package.json,package-lock.json,tsconfig.json,export-table.ts,editor.ts,editor-tools.ts,hook-explanation.ts,code-preview.ts,minimap.ts,Export.swift,Recovery.swift,Notes.swift,GoogleLogin.swift,Gemini.swift,LocalAI.swift} "$work/"
 cp -R "$source_dir/web" "$work/web"
 cd "$work"
 npm ci --no-audit --no-fund
@@ -38,7 +38,7 @@ npm ls --omit=dev --all --parseable | while IFS= read -r dependency; do
     fi
 done
 target="$(uname -m)-apple-macos13.0"
-swiftc -target "$target" -O "$work/Notes.swift" "$work/LocalAI.swift" "$work/Gemini.swift" "$work/Recovery.swift" "$work/Export.swift" -o "$staged/Contents/MacOS/WENotes"
+swiftc -target "$target" -O "$work/Notes.swift" "$work/LocalAI.swift" "$work/GoogleLogin.swift" "$work/Gemini.swift" "$work/Recovery.swift" "$work/Export.swift" -o "$staged/Contents/MacOS/WENotes"
 codesign --force --sign - "$staged"
 codesign --verify --strict "$staged"
 mkdir -p "$output_dir"

@@ -892,10 +892,17 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
             case "geminiKey":
                 if smokeTest { reply(false, nil); return }
                 Gemini.configure(window, reply: reply)
+            case "googleLogin":
+                if smokeTest { reply(true, nil); return }
+                Task { @MainActor in
+                    do { reply(try await GoogleLogin.manage(), nil) }
+                    catch { reply(nil, error.localizedDescription) }
+                }
             case "geminiModels":
+                let google = body["provider"] as? String == "google"
                 if smokeTest { reply(["gemini-test"], nil); return }
                 Task { @MainActor in
-                    do { reply(try await Gemini.models(), nil) }
+                    do { reply(try await Gemini.models(google: google), nil) }
                     catch { reply(nil, error.localizedDescription) }
                 }
             case "models":
@@ -909,7 +916,8 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
                 reply(NSNull(), nil)
             case "chat":
                 let model = try string("model"), source = try string("source"), question = try string("question")
-                let cloud = body["provider"] as? String == "gemini"
+                let google = body["provider"] as? String == "google"
+                let cloud = google || body["provider"] as? String == "gemini"
                 let id = try string("id")
                 let history = body["history"] as? [[String:String]] ?? []
                 chatTask?.cancel()
@@ -924,7 +932,7 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
                             guard history.isEmpty else { throw NoteError("Local history leaked") }
                             try await emit(Gemini.chunk(#"data: {"candidates":[{"content":{"parts":[{"text":"Gemini test"}]},"finishReason":"STOP"}]}"#))
                         } else if cloud {
-                            try await Gemini.chat(model: model, source: source, question: question, history: history, emit: emit)
+                            try await Gemini.chat(google: google, model: model, source: source, question: question, history: history, emit: emit)
                         } else if self.smokeTest && !CommandLine.arguments.contains("--live-chat") {
                             try await Task.sleep(nanoseconds: 150_000_000)
                             try await emit("Local ")
