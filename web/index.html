@@ -13,6 +13,7 @@
     <button id="sidebar-toggle" aria-controls="notebook-sidebar" aria-expanded="false" title="Toggle Notebook Sidebar (⌘\)">Notebook</button>
     <div id="tabs" aria-label="Open notes"></div>
     <div class="toolbar-actions">
+      <button id="split" title="Toggle split editor">Split</button>
       <button id="quick-open" title="Quick Open (⌘P)">Quick Open</button>
       <button id="preview-toggle" aria-controls="preview-pane" aria-pressed="false" title="Toggle Markdown Preview (⌘⇧V)">Preview</button>
       <button id="new-note" aria-label="New Note" title="New Note (⌘N)">+</button>
@@ -32,6 +33,10 @@
       <div id="panes" class="editor-only" hidden>
         <section class="pane editor-pane" aria-label="Note editor">
           <div id="editor"></div>
+        </section>
+        <section class="pane" id="side-pane" hidden>
+          <header class="pane-label"><select id="side-file" aria-label="Right editor file"></select><button id="compare">Compare</button><button id="unsplit" aria-label="Close split">×</button></header>
+          <div id="side-editor"></div>
         </section>
         <section class="pane" id="preview-pane" aria-label="Document preview" hidden>
           <header class="pane-label">
@@ -58,7 +63,24 @@
       </div>
     </section>
   </main>
-  <footer><span id="status" role="status">Ready</span><div class="editor-status"><span id="position"></span><span id="file-format"></span></div></footer>
+  <footer><span id="status" role="status">Ready</span><div class="editor-status"><span id="counts"></span><span id="position"></span><span id="file-format"></span></div></footer>
+  <dialog class="tool" id="settings">
+    <h2>Editor settings</h2>
+    <label>Appearance<select id="theme"><option>Dark</option><option>Light</option><option>System</option></select></label>
+    <label>Font<select id="font"><option>SF Mono</option><option>Menlo</option><option>Monaco</option><option>Helvetica Neue</option><option>Myanmar Sangam MN</option></select></label>
+    <label>Size (px)<input id="size" type="number" min="10" max="32" value="13"></label>
+    <label>Tab width<select id="tab-width"><option>2</option><option selected>4</option><option>8</option></select></label>
+    <button class="accent" data-dismiss>Done</button>
+  </dialog>
+  <dialog class="tool" id="comparison"><header><strong id="left-title"></strong><select id="other" aria-label="Compare with"></select><button data-dismiss>Close</button></header><div id="diff"></div></dialog>
+  <dialog class="tool" id="batch">
+    <h2>Replace in Notebook</h2>
+    <label>Find<input id="needle" placeholder="Exact text"></label>
+    <label>Replace with<input id="replacement" placeholder="Leave blank to delete"></label>
+    <p id="batch-status">Case-sensitive · Review changes before applying</p>
+    <div id="results"></div>
+    <button data-dismiss>Close</button><button id="scan">Preview changes</button><button id="apply" class="accent" disabled>Replace selected</button>
+  </dialog>
   <dialog id="manage" aria-labelledby="manage-title">
     <strong id="manage-title"></strong>
     <div id="manage-actions"></div>

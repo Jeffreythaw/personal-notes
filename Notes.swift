@@ -642,7 +642,14 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
         command(find, "Find Previous", "findPrevious")
         command(find, "Find in Notebook…", "findFiles", "f", modifiers: [.command, .shift])
 
+        command(find, "Replace in Notebook…", "batch")
         let viewMenu = menu("View")
+        command(viewMenu, "Editor Settings…", "settings", ",")
+        command(viewMenu, "Toggle Split Editor", "split")
+        command(viewMenu, "Compare Open Tabs…", "compare")
+        command(viewMenu, "Fold All", "fold")
+        command(viewMenu, "Unfold All", "unfold")
+        viewMenu.addItem(.separator())
         command(viewMenu, "Toggle Notebook Sidebar", "sidebar", "\\")
         command(viewMenu, "Toggle Preview", "preview", "v", modifiers: [.command, .shift])
         command(viewMenu, "Show Minimap", "minimap")
@@ -854,6 +861,12 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
                 return value
             }
             switch action {
+            case "appearance":
+                let key = "editorAppearance"
+                if !smokeTest, let options = body["options"] as? [String: String] {
+                    UserDefaults.standard.set(options, forKey: key)
+                }
+                reply(smokeTest ? [:] : UserDefaults.standard.dictionary(forKey: key) ?? [:], nil)
             case "manage":
                 try store.manage(string("operation"), path: string("path"), target: string("target"), expected: body["expected"] as? String)
                 reply(NSNull(), nil)
@@ -1062,7 +1075,7 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
             FileHandle.standardError.write(Data("Smoke test failed: \(error)\n".utf8))
             exit(1)
         }
-        print("Smoke test passed: notebook management, Save As formats and encoding, draft recovery, session restore, version history, Burmese Python, JavaScript, C# and C++ explanations, Python Paste Preview, Burmese hook walkthrough, JSON tree, code preview, live IDE syntax and syntax picker, minimap navigation, pinned tab bar, contact and syntax colors, paragraph wrap, case conversion, export encoding, native menus, file opening, encodings, Save As, compact layout, sidebar and preview toggles, write before saving, cancel first save, multi-cursor, Burmese text, preview, shortcuts, autosave, folder notes, search, disk watching, and conflict protection")
+        print("Smoke test passed: split, comparison, appearance, notebook replacement and conflict, notebook management, Save As formats and encoding, draft recovery, session restore, version history, Burmese Python, JavaScript, C# and C++ explanations, Python Paste Preview, Burmese hook walkthrough, JSON tree, code preview, live IDE syntax and syntax picker, minimap navigation, pinned tab bar, contact and syntax colors, paragraph wrap, case conversion, export encoding, native menus, file opening, encodings, Save As, compact layout, sidebar and preview toggles, write before saving, cancel first save, multi-cursor, Burmese text, preview, shortcuts, autosave, folder notes, search, disk watching, and conflict protection")
         exit(0)
     }
 }

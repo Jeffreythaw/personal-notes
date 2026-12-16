@@ -92,3 +92,11 @@ Excel splits .csv and .tsv files into columns, including quoted multiline cells.
 Open the Notebook sidebar. Use **+ Folder** to create a folder, including a nested folder by choosing its parent. Use **Expand / Collapse** to toggle the tree. Right-click a note or click **…** to rename, move, duplicate, pin, unpin or move it to the Mac Trash. Include the file extension when renaming. Drag a note onto a folder heading or the notebook title to propose a move, then confirm it.
 
 Pinned notes and the ten most recent sidebar opens are tracked per notebook. A rename or move carries the open tab, pins and version history along. A duplicate copies the current saved bytes. Unsaved edits are saved first. Conflicts, existing destinations and destinations with previous version history block moves. Folder deletion and permanent deletion are not offered.
+
+### Editor workspace (0.4.0)
+
+Open two tabs and click **Split**. Choose a different right-hand tab from its dropdown. Both panes are editable. **Compare** opens a read-only view of the two current texts with changes highlighted. Split and Preview share the right pane. **View → Fold All / Unfold All** works with languages that provide folding ranges.
+
+**View → Editor Settings** (⌘,) saves Dark, Light or System appearance, editor font, size and tab width on this Mac. The status bar counts whitespace-separated words and Unicode code points in the primary editor.
+
+**Find → Replace in Notebook** previews case-sensitive literal matches in saved files. Select files to replace every occurrence in those files. Empty replacement deletes matching text. The preview shows the first match and count per file, with a total budget of 32 million UTF-16 units for originals and replacements. Unreadable or oversized results are counted as skipped. Files with unsaved edits or changed disk contents are skipped at apply time. Each file is saved separately. Use Version History for earlier text.

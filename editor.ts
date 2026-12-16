@@ -1,3 +1,6 @@
+import { MergeView } from "@codemirror/merge";
+import { foldAll, unfoldAll } from "@codemirror/language";
+import type { StateEffect } from "@codemirror/state";
 import { exportRows } from "./export-table";
 import { basicSetup } from "codemirror";
 import { copyLineDown, indentWithTab, moveLineDown, moveLineUp, redo, selectLine, toggleComment, undo } from "@codemirror/commands";
@@ -110,6 +113,13 @@ let previewVisible = false;
 let minimapVisible = false;
 let wrapLines = true;
 const syntax = new Compartment();
+const indentation = new Compartment();
+let tabSize = 4;
+function reconfigure(note: Note, effects: StateEffect<unknown>) {
+  if (note === active) view.dispatch({ effects });
+  else if (note === side && second) second.dispatch({ effects });
+  else note.state = note.state.update({ effects }).state;
+}
 const wrapping = new Compartment();
 let switching = true;
 let opening = 0;
@@ -168,6 +178,7 @@ function createState(text: string) {
         indentWithTab,
       ])),
       basicSetup,
+      indentation.of(EditorState.tabSize.of(tabSize)),
       wrapping.of(wrapLines ? EditorView.lineWrapping : []),
       EditorView.theme({
         "&": { color: "#e9ebf2", backgroundColor: "#191b22" },
@@ -180,6 +191,12 @@ function createState(text: string) {
       syntax.of([]),
       EditorView.contentAttributes.of({ "aria-label": "Note editor", spellcheck: "false" }),
       EditorView.updateListener.of(update => {
+        if (update.view === second && side) {
+          side.state = update.state;
+          if (update.docChanged) scheduleSave(side);
+          if (update.docChanged || update.selectionSet) scheduleSnapshot();
+          return;
+        }
         if (!active) return;
         active.state = update.state;
         if (update.docChanged || update.selectionSet) scheduleSnapshot();
@@ -245,8 +262,7 @@ function configureSyntax(note: Note) {
   const apply = (extension: ReturnType<typeof markdown> | []) => {
     if (note.appliedSyntax !== mode) return;
     const effects = syntax.reconfigure(extension);
-    if (note === active) view.dispatch({ effects });
-    else note.state = note.state.update({ effects }).state;
+    reconfigure(note, effects);
     if (note === active) schedulePreview();
   };
   apply(mode === "Markdown" ? markdownSyntax : mode === "Plain Text" ? [] : mode.support ?? []);
@@ -262,9 +278,9 @@ function configureSyntax(note: Note) {
 }
 
 function updatePreview() {
-  const visible = previewVisible && active !== undefined;
+  const visible = !side && previewVisible && active !== undefined;
   previewPane.hidden = !visible;
-  panes.classList.toggle("editor-only", !visible);
+  panes.classList.toggle("editor-only", !visible && !side);
   previewButton.disabled = !active;
   previewButton.setAttribute("aria-pressed", String(visible));
   showExplanation();
@@ -287,12 +303,17 @@ function toggleWrap() {
   wrapLines = !wrapLines;
   for (const note of tabs.values()) {
     const effects = wrapping.reconfigure(wrapLines ? EditorView.lineWrapping : []);
-    if (note === active) view.dispatch({ effects });
-    else note.state = note.state.update({ effects }).state;
+    reconfigure(note, effects);
   }
 }
 
+let counted: EditorState["doc"] | undefined;
 function showPosition() {
+  if (counted !== active?.state.doc) {
+    counted = active?.state.doc;
+    const text = counted?.toString() ?? "";
+    element("counts").textContent = counted ? (text.match(/\S+/g)?.length ?? 0) + " words · " + [...text].length + " chars" : "";
+  }
   if (!active) {
     position.textContent = "";
     return;
@@ -344,7 +365,7 @@ function toggleSidebar() {
 function togglePreview() {
   if (!active) return;
   scheduleSnapshot();
-  previewVisible = !previewVisible;
+  if (side) { syncSplit(undefined); previewVisible = true; } else previewVisible = !previewVisible;
   updatePreview();
 }
 
@@ -441,7 +462,7 @@ function scheduleSave(note: Note) {
 }
 
 async function saveActiveNote(saveAs = false, encoding?: TextEncoding) {
-  const note = active;
+  const note = second?.hasFocus ? side : active;
   if (!note || switching || picker.open) return;
   if (note.path !== null && !saveAs) {
     await save(note, encoding).catch(problem);
@@ -521,7 +542,9 @@ window.flushNotes = async () => {
 };
 
 function showNote(note?: Note) {
+  const previous = active;
   active = note;
+  if (side) syncSplit(side === note ? previous : side);
   scheduleSnapshot();
   empty.hidden = Boolean(note);
   panes.hidden = !note;
@@ -634,6 +657,7 @@ function fileName(path: string) {
 }
 
 function renderTabs() {
+  if (side) syncSplit(side);
   tabBar.replaceChildren();
   for (const note of tabs.values()) {
     const tab = document.createElement("div");
@@ -927,6 +951,7 @@ function replaceFromDisk(note: Note, text: string) {
   note.saved = text;
   note.savedEditorText = note.state.sliceDoc();
   note.diskConflict = undefined;
+  if (note === side) second?.setState(note.state);
   if (note === active) {
     view.setState(note.state);
     view.scrollDOM.scrollTop = scroll;
@@ -1219,17 +1244,185 @@ const editorCommands: Record<string, (editor: EditorView) => boolean> = {
 };
 
 async function exportNote(kind: "pdf" | "docx" | "xlsx" | "print") {
-  if (!active) return report("Open a note first.");
-  const title = active.path?.split("/").at(-1) ?? active.label;
-  const text = active.state.doc.toString();
+  const note = second?.hasFocus ? side : active;
+  if (!note) return report("Open a note first.");
+  const title = note.path?.split("/").at(-1) ?? note.label;
+  const text = note.state.doc.toString();
   try {
-    const rows = kind === "xlsx" ? exportRows(text, title, syntaxFor(active) === "Markdown") : [];
+    const rows = kind === "xlsx" ? exportRows(text, title, syntaxFor(note) === "Markdown") : [];
     const saved = await native<boolean>("export", { kind, title, text, rows });
     if (saved) report(kind === "print" ? "Print job submitted" : "Exported " + kind.toUpperCase());
   } catch (error) { problem(error); }
 }
 
+const sidePane = element("side-pane");
+const sideFile = element<HTMLSelectElement>("side-file");
+let side: Note | undefined;
+let second: EditorView | undefined;
+const focusedEditor = () => second?.hasFocus ? second : view;
+
+function syncSplit(other: Note | undefined) {
+  if (!other || other === active || !active || !tabs.has(other.id)) {
+    second?.destroy();
+    second = undefined;
+    side = undefined;
+    sidePane.hidden = true;
+  } else {
+    side = other;
+    sidePane.hidden = false;
+    sideFile.replaceChildren(...[...tabs.values()].filter(n => n !== active).map(n => new Option(n.path ?? n.label, n.id)));
+    sideFile.value = other.id;
+    if (!second) second = new EditorView({parent: element("side-editor"), state: other.state});
+    else if (second.state !== other.state) second.setState(other.state);
+  }
+  element("split").setAttribute("aria-pressed", String(!!side));
+  updatePreview();
+}
+function toggleSplit() {
+  if (side) { syncSplit(undefined); return; }
+  const other = [...tabs.values()].find(n => n !== active);
+  if (!other) return report("Open two tabs to split the editor.");
+  syncSplit(other);
+}
+sideFile.onchange = () => syncSplit(tabs.get(sideFile.value));
+element("split").onclick = element("unsplit").onclick = toggleSplit;
+
+const comparison = element<HTMLDialogElement>("comparison");
+const otherTab = element<HTMLSelectElement>("other");
+let merge: MergeView | undefined;
+function drawDiff() {
+  const other = tabs.get(otherTab.value);
+  if (!active || !other) return;
+  merge?.destroy();
+  const extensions = [EditorState.readOnly.of(true), EditorView.editable.of(false), EditorView.lineWrapping];
+  merge = new MergeView({
+    parent: element("diff"), highlightChanges: true, gutter: true,
+    a: {doc: active.state.doc, extensions}, b: {doc: other.state.doc, extensions},
+  });
+}
+function compareTabs() {
+  const options = [...tabs.values()].filter(n => n !== active);
+  if (!active || !options.length) return report("Open two tabs to compare.");
+  element("left-title").textContent = active.path ?? active.label;
+  otherTab.replaceChildren(...options.map(n => new Option(n.path ?? n.label, n.id)));
+  if (side) otherTab.value = side.id;
+  comparison.showModal();
+  drawDiff();
+}
+otherTab.onchange = drawDiff;
+comparison.onclose = () => { merge?.destroy(); merge = undefined; };
+element("compare").onclick = compareTabs;
+for (const close of document.querySelectorAll<HTMLButtonElement>("[data-dismiss]")) {
+  close.onclick = () => close.closest("dialog")?.close();
+}
+
+const prefs = ["theme","font","size","tab-width"];
+const field = (id: string) => element<HTMLInputElement>(id);
+const systemLight = matchMedia("(prefers-color-scheme: light)");
+function applyTheme() {
+  const choice = field("theme").value;
+  document.documentElement.classList.toggle("light", choice === "Light" || choice === "System" && systemLight.matches);
+}
+systemLight.onchange = applyTheme;
+function appearance(persist = false) {
+  applyTheme();
+  const root = document.documentElement.style;
+  root.setProperty("--face", '"' + field("font").value + '"');
+  field("size").value = String(Math.min(32,Math.max(10,Math.round(+field("size").value || 13))));
+  root.setProperty("--size", field("size").value + "px");
+  tabSize = Number(field("tab-width").value) || 4;
+  for (const note of tabs.values()) reconfigure(note, indentation.reconfigure(EditorState.tabSize.of(tabSize)));
+  view.requestMeasure();
+  second?.requestMeasure();
+  if (persist) void native("appearance", {options:Object.fromEntries(prefs.map(key => [key,field(key).value]))}).catch(problem);
+}
+for (const key of prefs) field(key).onchange = () => appearance(true);
+
+const batch = element<HTMLDialogElement>("batch");
+const batchStatus = element("batch-status");
+const applyButton = element<HTMLButtonElement>("apply");
+const scanButton = element<HTMLButtonElement>("scan");
+type Replacement = {path:string; before:string; after:string; checkbox:HTMLInputElement};
+let plan: Replacement[] = [];
+let scanID = 0;
+function resetPlan() {
+  ++scanID;
+  plan = [];
+  element("results").replaceChildren();
+  applyButton.disabled = true;
+  scanButton.disabled = false;
+  batchStatus.textContent = "Case-sensitive · Review changes before applying";
+}
+batch.onclose = resetPlan;
+field("needle").oninput = field("replacement").oninput = resetPlan;
+scanButton.onclick = async () => {
+  resetPlan();
+  const id = scanID, find = field("needle").value, replacement = field("replacement").value;
+  if (!find || find === replacement || !notebook) { batchStatus.textContent = "Choose different find and replacement text."; return; }
+  scanButton.disabled = true;
+  batchStatus.textContent = "Scanning notebook…";
+  let skipped = 0, units = 0;
+  for (const path of notebook.files) {
+    let before: string;
+    try { before = await native<string>("read", {path}); }
+    catch { skipped++; continue; }
+    if (id !== scanID || !batch.open) return;
+    const at = before.indexOf(find);
+    if (at < 0) continue;
+    let matches = 0;
+    for (let offset = at; offset >= 0; offset = before.indexOf(find, offset + find.length)) matches++;
+    const cost = 2 * before.length + matches * (replacement.length - find.length);
+    if (units + cost > 32_000_000) { skipped++; continue; }
+    units += cost;
+    const after = before.replaceAll(find, () => replacement);
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    const label = document.createElement("label");
+    const sample = before.slice(Math.max(0,at-24),at+find.length+24);
+    label.append(checkbox, path + " · " + matches + " matches\n" + sample + " → " + sample.replaceAll(find, () => replacement));
+    element("results").append(label);
+    plan.push({path,before,after,checkbox});
+  }
+  if (id !== scanID) return;
+  scanButton.disabled = false;
+  applyButton.disabled = !plan.length;
+  batchStatus.textContent = plan.length + " files · " + skipped + " unreadable or over preview limit · Select files to update all matches";
+};
+applyButton.onclick = async () => {
+  if (switching) return;
+  const selected = plan.filter(item => item.checkbox.checked);
+  if (!selected.length) { batchStatus.textContent = "Select at least one file."; return; }
+  switching = true;
+  ++opening;
+  batch.inert = workspace.inert = true;
+  let saved = 0;
+  const failed: string[] = [];
+  try {
+    for (const item of selected) {
+      const note = tabs.get(item.path);
+      if (note && (note.saving || note.saved !== item.before || noteText(note) !== note.savedEditorText)) {
+        failed.push(item.path); continue;
+      }
+      try {
+        await native("save", {path:item.path, expected:item.before, text:item.after});
+        saved++;
+        if (note) replaceFromDisk(note,item.after);
+      } catch { failed.push(item.path); }
+    }
+  } finally {
+    switching = false;
+    batch.inert = workspace.inert = false;
+    resetPlan();
+    batchStatus.textContent = saved + " updated · " + (failed.length ? "Skipped: " + failed.join(", ") : "Previous text in Version History");
+    window.diskChanged();
+  }
+};
+
 const menuCommands: Record<string, () => void> = {
+  settings: () => element<HTMLDialogElement>("settings").showModal(),
+  split: toggleSplit, compare: compareTabs,
+  fold: () => foldAll(focusedEditor()), unfold: () => unfoldAll(focusedEditor()),
+  batch: () => { if (notebook) { resetPlan(); batch.showModal(); } else report("Open a notebook first."); },
   pdf: () => { void exportNote("pdf"); },
   docx: () => { void exportNote("docx"); },
   xlsx: () => { void exportNote("xlsx"); },
@@ -1252,7 +1445,7 @@ const menuCommands: Record<string, () => void> = {
       }
     });
   },
-  close: () => { if (picker.open) picker.close(); else void closeNote(); },
+  close: () => { if (picker.open) picker.close(); else void closeNote(second?.hasFocus ? side : active); },
   reload: () => { if (active?.path) showPicker("reload"); },
   sidebar: toggleSidebar,
   preview: togglePreview,
@@ -1273,16 +1466,18 @@ const menuCommands: Record<string, () => void> = {
 };
 
 window.runMenuCommand = name => {
-  if (manager.open) return;
+  if (manager.open || document.querySelector(".tool[open]")) return;
   if (switching) return;
   if (picker.open && name !== "close") {
     if (name === "undo" || name === "redo") document.execCommand(name);
     return;
   }
+  if (second?.hasFocus && side && ["reload","history","syntax","explainCode","wrapParagraph","uppercase","lowercase","titlecase"].includes(name)) showNote(side);
   if (Object.hasOwn(menuCommands, name)) menuCommands[name]();
   else if (active && Object.hasOwn(editorCommands, name)) {
-    view.focus();
-    editorCommands[name](view);
+    const target = focusedEditor();
+    target.focus();
+    editorCommands[name](target);
   }
 };
 
@@ -1380,6 +1575,9 @@ async function start() {
   let session: Session | null = null;
   workspace.inert = true;
   try {
+    const options = await native<Record<string,string>>("appearance");
+    for (const key of prefs) if (options[key]) field(key).value = options[key];
+    appearance();
     notebook = await native<Notebook | null>("startup");
     session = await native<Session | null>("restore");
     if (session) restoreTabs(session);
