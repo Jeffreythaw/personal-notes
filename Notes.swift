@@ -1,4 +1,5 @@
 import AppKit
+import PDFKit
 import UniformTypeIdentifiers
 import WebKit
 
@@ -155,19 +156,30 @@ final class NotebookStore {
 
     func manage(_ operation: String, path: String, target: String, expected: String?) throws {
         guard let root else { throw NoteError("Open a notebook first.") }
-        guard ["folder", "move", "copy", "trash", "pin", "recent"].contains(operation) else {
+        guard ["folder", "move", "copy", "trash", "pin", "recent", "forgetRecent"].contains(operation) else {
             throw NoteError("Unsupported operation.")
         }
         if operation == "folder" {
             try files.createDirectory(at: noteURL(target), withIntermediateDirectories: false)
             return
         }
+        var info = metadata(root)
+        if operation == "forgetRecent" {
+            info["recent"] = (info["recent"] ?? []).filter { $0 != path }
+        } else {
+            try manageFile(operation, path: path, target: target, expected: expected, info: &info)
+        }
+        if persistentSidebar { defaults.set(info, forKey: "sidebar:" + root.path) }
+        else { temporarySidebar[root.path] = info }
+    }
+
+    private func manageFile(_ operation: String, path: String, target: String,
+                            expected: String?, info: inout [String: [String]]) throws {
         let source = try noteURL(path)
         guard Self.textExtensions.contains(source.pathExtension.lowercased()),
               try source.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
             throw NoteError("Select a notebook text file.")
         }
-        var info = metadata(root)
         if operation == "pin" {
             var pins = info["pins"] ?? []
             if pins.contains(path) { pins.removeAll { $0 == path } } else { pins.append(path) }
@@ -201,8 +213,6 @@ final class NotebookStore {
                 info[key] = (info[key] ?? []).compactMap { $0 == path ? (operation == "trash" ? nil : target) : $0 }
             }
         }
-        if persistentSidebar { defaults.set(info, forKey: "sidebar:" + root.path) }
-        else { temporarySidebar[root.path] = info }
     }
 
     private static func notePaths(in root: URL, folder: (String) -> Void = { _ in }) throws -> [String] {
@@ -531,8 +541,9 @@ final class EditorResources: NSObject, WKURLSchemeHandler {
 }
 
 @MainActor
-final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKScriptMessageHandlerWithReply {
+final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSOpenSavePanelDelegate, WKNavigationDelegate, WKScriptMessageHandlerWithReply {
     private var window: NSWindow!
+    private var pdfWindows: [URL: NSWindow] = [:]
     private var web: WKWebView!
     private let entry = URL(string: "notes-app://editor/index.html")!
     private var chatTask: Task<Void, Never>?
@@ -564,6 +575,8 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
                 try (Data([0xEF, 0xBB, 0xBF]) + Data("{\"enabled\":true}\r\n".utf8)).write(to: directory.appendingPathComponent("Settings.json"))
                 try "item,amount\nA,2\n".write(to: directory.appendingPathComponent("Table.csv"), atomically: true, encoding: .utf8)
                 try "%PDF-1.4".write(to: directory.appendingPathComponent("File.pdf"), atomically: true, encoding: .utf8)
+                try NoteExport(title: "PDF preview", text: "Sample page", rows: []).data("pdf")
+                    .write(to: directory.appendingPathComponent("Preview.pdf"))
                 let python = "print('hello')\r\n".data(using: .utf16LittleEndian)!
                 try (Data([0xFF, 0xFE]) + python).write(to: directory.appendingPathComponent("Demo.py"))
             } catch { finishSmoke(error.localizedDescription) }
@@ -781,8 +794,15 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard sender === window else { return true }
         NSApp.terminate(nil)
         return false
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard let closed = notification.object as? NSWindow,
+              let url = pdfWindows.first(where: { $0.value === closed })?.key else { return }
+        pdfWindows.removeValue(forKey: url)
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -857,6 +877,13 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
             openFiles(reply)
             return
         }
+        if smokeTest, action == "testPDFPreview" {
+            let preview = pdfWindows.values.first
+            let pageCount = (preview?.contentView as? PDFView)?.document?.pageCount ?? 0
+            preview?.close()
+            reply(pageCount > 0 && pdfWindows.isEmpty, nil)
+            return
+        }
         if smokeTest, action == "testMinimapMenuTitle" {
             reply(minimapMenuItem?.title, nil)
             return
@@ -885,14 +912,22 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
             }
             let panel = NSOpenPanel()
             panel.title = "Open Notebook Folder"
-            panel.message = "Choose the folder that holds your notes. Choosing a note opens the folder it is in."
-            panel.prompt = "Open Notebook"
+            panel.message = "Choose a notebook folder, a text file, or a PDF to preview."
+            panel.delegate = self
+            panel.prompt = "Open"
             panel.canChooseDirectories = true
             panel.canChooseFiles = true
             panel.canCreateDirectories = true
             panel.beginSheetModal(for: window) { response in
                 guard response == .OK, let picked = panel.url else { reply(NSNull(), nil); return }
-                do { reply(try self.openNotebook(picked), nil) }
+                do {
+                    if Self.isPDF(picked) {
+                        try self.openPDF(picked)
+                        reply(NSNull(), nil)
+                    } else {
+                        reply(try self.openNotebook(picked), nil)
+                    }
+                }
                 catch { reply(nil, error.localizedDescription) }
             }
             return
@@ -1089,24 +1124,64 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
         } catch { reply(nil, error.localizedDescription) }
     }
 
+    private static func isPDF(_ url: URL) -> Bool {
+        url.pathExtension.lowercased() == "pdf"
+    }
+
+    func panel(_ sender: Any, shouldEnable url: URL) -> Bool {
+        guard let properties = try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey]) else { return false }
+        if properties.isDirectory == true { return properties.isPackage != true }
+        return Self.isPDF(url) || NotebookStore.textExtensions.contains(url.pathExtension.lowercased())
+    }
+
+    private func openPDF(_ location: URL) throws {
+        let url = location.resolvingSymlinksInPath()
+        if let existing = pdfWindows[url] {
+            existing.makeKeyAndOrderFront(nil)
+            return
+        }
+        guard let document = PDFDocument(url: url), document.pageCount > 0 else {
+            throw NoteError("This PDF could not be opened.")
+        }
+        let preview = PDFView()
+        preview.document = document
+        preview.autoScales = true
+        let pdfWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 800, height: 700),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered, defer: false
+        )
+        pdfWindow.title = url.lastPathComponent
+        pdfWindow.isReleasedWhenClosed = false
+        pdfWindow.delegate = self
+        pdfWindow.contentView = preview
+        pdfWindows[url] = pdfWindow
+        pdfWindow.center()
+        pdfWindow.makeKeyAndOrderFront(nil)
+    }
+
     private func openFiles(_ reply: @escaping (Any?, String?) -> Void) {
         func load(_ urls: [URL]) {
             var documents: [[String: String]] = []
             var errors: [String] = []
             for url in urls {
-                do { documents.append(try store.openFile(url)) }
+                do {
+                    if Self.isPDF(url) { try openPDF(url) }
+                    else { documents.append(try store.openFile(url)) }
+                }
                 catch { errors.append("\(url.lastPathComponent): \(error.localizedDescription)") }
             }
             reply(["documents": documents, "errors": errors], nil)
         }
         if let smokeFolder {
             smokeOpenRequests += 1
-            let names = smokeOpenRequests == 1 ? ["Settings.json", "Table.csv", "File.pdf"] : ["Demo.py"]
+            let names = smokeOpenRequests == 1 ? ["Settings.json", "Table.csv", "Preview.pdf", "File.pdf"] : ["Demo.py"]
             load(names.map { smokeFolder.appendingPathComponent($0) })
             return
         }
         let panel = NSOpenPanel()
         panel.title = "Open Files"
+        panel.delegate = self
         panel.directoryURL = store.root
         panel.canChooseFiles = true
         panel.canChooseDirectories = false

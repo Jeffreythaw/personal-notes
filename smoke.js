@@ -95,7 +95,8 @@ if (hits[0]?.path !== 'Sample.md') throw new Error('Search');
 const menu = name => bridge.postMessage({ action: 'testMenu', name });
 if (!await menu('openFiles')) throw new Error('File menu did not invoke Open Files');
 await wait(() => document.querySelector('.tab.active button')?.textContent === 'Table.csv');
-if (!document.querySelector('#status').textContent.includes('File.pdf')) throw new Error('Binary file was accepted');
+if (!document.querySelector('#status').textContent.includes('File.pdf')) throw new Error('Invalid PDF was accepted');
+if (!await bridge.postMessage({ action: 'testPDFPreview' })) throw new Error('PDF preview could not open and close');
 const jsonTab = [...document.querySelectorAll('.tab-title')].find(tab => tab.textContent === 'Settings.json');
 jsonTab.click();
 await wait(() => document.querySelector('#file-format').textContent === 'JSON');
@@ -402,7 +403,18 @@ await manageFile("folder", "", "Archive");
 await manageFile("copy", "Sample.md", "Copy.md");
 await manageFile("pin", "Copy.md");
 await manageFile("move", "Copy.md", "Archive/Renamed.md");
+await manageFile("recent", "Archive/Renamed.md");
+const originalRecent = await bridge.postMessage({action:"read", path:"Archive/Renamed.md"});
+window.diskChanged();
+const removeRecent = () => document.querySelector('[aria-label="Remove from Recent: Archive/Renamed.md"]');
+await wait(() => removeRecent());
+removeRecent().click();
+await wait(() => !removeRecent());
 const listedFiles = await bridge.postMessage({action:"list"});
+if (listedFiles.sidebar.recent.includes("Archive/Renamed.md") ||
+    await bridge.postMessage({action:"read", path:"Archive/Renamed.md"}) !== originalRecent) {
+  throw new Error("Removing from Recent changed the original file");
+}
 if (!listedFiles.sidebar.pins.includes("Archive/Renamed.md") || !listedFiles.folders.includes("Archive")) throw new Error("Missing folder or pin");
 for (const target of ["Sample.md", "../Unsafe.md"]) {
   let rejected = false;
@@ -414,7 +426,7 @@ await wait(() => document.querySelector('[data-path="Archive/Renamed.md"]'));
 document.querySelector('[data-path="Archive/Renamed.md"]').click();
 await wait(() => document.querySelector('.tab.active button')?.textContent === 'Renamed');
 window.smokeEditor.setText("မြန်မာ edited before rename");
-document.querySelector('[data-path="Archive/Renamed.md"]').nextElementSibling.click();
+document.querySelector('[aria-label="Actions for Archive/Renamed.md"]').click();
 document.querySelector('#manage-actions button').click();
 document.querySelector('#manage-name').value = 'Moved.md';
 document.querySelector('#manage-confirm').click();
@@ -422,7 +434,7 @@ await wait(() => document.querySelector('.tab.active button')?.textContent === '
 await wait(() => document.querySelector('[data-path="Archive/Moved.md"]'));
 if (await bridge.postMessage({action:"read",path:"Archive/Moved.md"}) !== "မြန်မာ edited before rename") throw new Error("Rename lost edits");
 if (!(await bridge.postMessage({action:"history",path:"Archive/Moved.md"})).length) throw new Error("Rename lost history");
-document.querySelector('[data-path="Archive/Moved.md"]').nextElementSibling.click();
+document.querySelector('[aria-label="Actions for Archive/Moved.md"]').click();
 document.querySelector('#manage-actions button:last-child').click();
 document.querySelector('#manage-cancel').click();
 if (!(await bridge.postMessage({action:"list"})).files.includes("Archive/Moved.md")) throw new Error("Trash cancel failed");
@@ -586,7 +598,7 @@ document.execCommand('insertText', false, '[[Sam');
 await wait(() => { const suggested = window.smokeEditor.linkCompletions(); return suggested.includes('Sample') && suggested.includes('Links/Hub'); });
 
 // Renaming a note updates the links that point to it, including unsaved open tabs.
-document.querySelector('[data-path="Brand New.md"]').nextElementSibling.click();
+document.querySelector('[aria-label="Actions for Brand New.md"]').click();
 document.querySelector('#manage-actions button').click();
 document.querySelector('#manage-name').value = 'Fresh Page.md';
 document.querySelector('#manage-confirm').click();
@@ -618,7 +630,7 @@ if (!rejectedImage) throw new Error('Invalid image bytes were saved');
 window.smokeEditor.moveToLine(1);
 document.execCommand('insertText', false, '```\n![](keep.png)\n```\n');
 await wait(() => document.querySelector('.cm-content').textContent.includes('![](keep.png)'));
-document.querySelector('[data-path="Links/Hub.md"]').nextElementSibling.click();
+document.querySelector('[aria-label="Actions for Links/Hub.md"]').click();
 document.querySelectorAll('#manage-actions button')[1].click();
 document.querySelector('#manage-folder').value = '';
 document.querySelector('#manage-confirm').click();

@@ -787,7 +787,7 @@ async function manage(operation: string, path: string, target = "") {
       ? await rebaseMovedNote(path, target) : 0;
     const updated = (relink.length ? await updateLinks(relink, path, target, oldFiles) : "")
       + (rebased ? " · Fixed " + rebased + (rebased === 1 ? " relative link" : " relative links") : "");
-    report((operation === "trash" ? "Moved to Trash" : target || path) + updated);
+    report((operation === "trash" ? "Moved to Trash" : operation === "forgetRecent" ? "Removed from Recent" : target || path) + updated);
   } finally {
     switching = false;
     workspace.inert = false;
@@ -927,19 +927,29 @@ function dropTarget(node: HTMLElement, folder: string) {
   };
 }
 
-function noteRow(path: string, shortcut = false) {
+function noteRow(path: string, shortcut?: "pins" | "recent") {
   const row = document.createElement("div");
   row.className = "note-row";
   const entry = button(fileName(path), () => { void openNote(path); }, "note");
   entry.dataset.path = path;
   entry.title = path;
-  entry.draggable = true;
+  entry.draggable = shortcut !== "recent";
   entry.ondragstart = e => { dragged = path; e.dataTransfer?.setData("text/plain", path); };
   entry.ondragend = () => { dragged = ""; };
-  row.oncontextmenu = e => { e.preventDefault(); fileActions(path); };
+  const actions = () => {
+    if (shortcut === "recent") void manage("forgetRecent", path).catch(problem);
+    else fileActions(path);
+  };
+  row.oncontextmenu = e => {
+    if (shortcut === "recent") return;
+    e.preventDefault();
+    actions();
+  };
   if (path === active?.path) entry.setAttribute("aria-current", "page");
-  const more = button("…", () => fileActions(path));
-  more.setAttribute("aria-label", "Actions for " + path);
+  const more = button(shortcut === "recent" ? "×" : "…", actions);
+  const label = shortcut === "recent" ? "Remove from Recent: " + path : "Actions for " + path;
+  more.setAttribute("aria-label", label);
+  more.title = label;
   row.append(entry, more);
   if (!shortcut) dropTarget(row, parentOf(path));
   return row;
@@ -971,7 +981,7 @@ function renderNotebook() {
       if (group.open) collapsedFolders.delete(":" + key); else collapsedFolders.add(":" + key);
       if (key === "recent" && group.open) collapsedFolders.add(":recent-open");
     };
-    group.append(title, ...paths.map(path => noteRow(path, true)));
+    group.append(title, ...paths.map(path => noteRow(path, key)));
     fileNav.append(group);
   }
   for (const directory of notebook.folders) {
