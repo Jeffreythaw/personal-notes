@@ -109,7 +109,11 @@ const javascriptSyntax = LanguageDescription.matchLanguageName(languages, "JavaS
 const typescriptSyntax = LanguageDescription.matchLanguageName(languages, "TypeScript", false);
 const renderer = new MarkdownIt({ html: false });
 renderer.use(wikiLinkPlugin, (target: string) => notebook ? resolveWikiLink(target, notebook.files, active?.path) : undefined);
-renderer.renderer.rules.image = (tokens, index) => renderer.utils.escapeHtml(tokens[index].content || "Image");
+renderer.renderer.rules.image = (tokens, index) => {
+  const escape = renderer.utils.escapeHtml;
+  const alt = tokens[index].content;
+  return `<img class="note-image" alt="${escape(alt)}" data-src="${escape(tokens[index].attrGet("src") ?? "")}">`;
+};
 
 let notebook: Notebook | null = null;
 const tabs = new Map<string, Note>();
@@ -215,6 +219,21 @@ function createState(text: string) {
         autocomplete: wikiLinkCompletions(() => isMarkdown(active?.path ?? null) ? notebook?.files ?? [] : []),
       }]),
       EditorView.domEventHandlers({
+        paste(event, editor) {
+          const images = imageFiles(event.clipboardData);
+          if (!images.length) return false;
+          event.preventDefault();
+          void addImages(images, editor).catch(problem);
+          return true;
+        },
+        drop(event, editor) {
+          const images = imageFiles(event.dataTransfer);
+          if (!images.length) return false;
+          event.preventDefault();
+          const position = editor.posAtCoords({ x: event.clientX, y: event.clientY }) ?? undefined;
+          void addImages(images, editor, position).catch(problem);
+          return true;
+        },
         mousedown(event, editor) {
           if (!event.metaKey || event.button !== 0) return false;
           const position = editor.posAtCoords({ x: event.clientX, y: event.clientY });
@@ -379,6 +398,7 @@ function schedulePreview(immediate = false) {
     previewLabel.textContent = isJSON ? "JSON Preview" : typeof mode === "object" ? mode.name + " Preview" : "Preview";
     if (mode === undefined || mode === "Markdown") {
       preview.innerHTML = renderer.render(note.state.doc.toString());
+      loadImages(note);
     } else if (isJSON && !note.previewSource && note.state.doc.length <= 150_000) {
       preview.replaceChildren(jsonPreview(note.state.doc.toString()));
     } else {
@@ -1094,6 +1114,7 @@ let diskCheckAgain = false;
 
 window.diskChanged = () => {
   linkIndex = undefined;
+  imageCache.clear();
   void refreshBacklinks();
   if (diskCheck) {
     diskCheckAgain = true;
@@ -1109,6 +1130,85 @@ window.diskChanged = () => {
 
 function isMarkdown(path: string | null) {
   return path === null || /\.(md|markdown|mkd|mdx)$/i.test(path);
+}
+
+const imageCache = new Map<string, Promise<string>>();
+const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/heic", "image/bmp", "image/tiff"];
+
+/** Notebook path of a Markdown image source, relative to the note, or undefined for online or invalid sources. */
+function resolveAsset(source: string, notePath: string): string | undefined {
+  if (/^[a-z][a-z0-9+.-]*:/i.test(source) || source.startsWith("//")) return undefined;
+  let decoded: string;
+  try { decoded = decodeURI(source.replace(/[?#].*$/, "")); } catch { return undefined; }
+  const parts = decoded.startsWith("/") ? [] : notePath.split("/").slice(0, -1);
+  for (const part of decoded.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") { if (!parts.length) return undefined; parts.pop(); }
+    else parts.push(part);
+  }
+  return parts.length ? parts.join("/") : undefined;
+}
+
+function relativeTo(notePath: string, target: string) {
+  const from = notePath.split("/").slice(0, -1), to = target.split("/");
+  let shared = 0;
+  while (shared < from.length && shared < to.length - 1 && from[shared] === to[shared]) shared++;
+  return [...from.slice(shared).map(() => ".."), ...to.slice(shared)].join("/");
+}
+
+function loadImages(note: Note) {
+  for (const image of preview.querySelectorAll<HTMLImageElement>("img[data-src]")) {
+    const source = image.dataset.src!;
+    const missing = (why: string) => {
+      const label = document.createElement("span");
+      label.className = "image-missing";
+      label.textContent = (image.alt || source || "Image") + " · " + why;
+      image.replaceWith(label);
+    };
+    if (/^data:image\//i.test(source)) { image.src = source; continue; }
+    const path = note.path && notebook && !note.path.startsWith("file:") ? resolveAsset(source, note.path) : undefined;
+    if (!path) { missing(/^[a-z]+:|^\/\//i.test(source) ? "online images are not loaded" : "image not found"); continue; }
+    let job = imageCache.get(path);
+    if (!job) {
+      job = native<string>("image", { path });
+      imageCache.set(path, job);
+    }
+    job.then(url => { image.src = url; }, () => missing("image not found"));
+  }
+}
+
+function imageFiles(data: DataTransfer | null): File[] {
+  return [...(data?.files ?? [])].filter(file => IMAGE_TYPES.includes(file.type));
+}
+
+function base64(file: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).replace(/^data:[^,]*,/, ""));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+}
+
+/** Saves images into the notebook's attachments folder and inserts Markdown image links. */
+async function addImages(images: File[], editor: EditorView, position?: number) {
+  const note = editor === view ? active : side;
+  if (!note?.path || !notebook?.files.includes(note.path) || !isMarkdown(note.path)) {
+    report("Save this Markdown note in the notebook to add images");
+    return;
+  }
+  const links: string[] = [];
+  for (const image of images) {
+    if (image.size > 20_000_000) { report("Images over 20 MB are not added"); continue; }
+    const path = await native<string>("saveImage", { data: await base64(image), type: image.type });
+    links.push(`![](${encodeURI(relativeTo(note.path, path))})`);
+  }
+  if (!links.length) return;
+  if ((editor === view ? active : side) !== note) { report("Image saved in attachments"); return; }
+  const text = links.join("\n");
+  if (position === undefined) editor.dispatch(editor.state.replaceSelection(text));
+  else editor.dispatch({ changes: { from: position, insert: text }, selection: { anchor: position + text.length } });
+  report(links.length === 1 ? "Image added to attachments" : links.length + " images added to attachments");
 }
 
 type LinkLine = { path: string; line: number; text: string };

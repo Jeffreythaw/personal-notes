@@ -595,4 +595,22 @@ const hub = await bridge.postMessage({ action: 'read', path: 'Links/Hub.md' });
 if (!hub.includes('See [[Sample]] and [[Fresh Page|a new page]].') || !hub.includes('[[Sam') || !hub.includes('[[Hub#Tail]]')) throw new Error('Rename did not update links: ' + hub);
 if (!document.querySelector('.cm-content').textContent.includes('[[Fresh Page|a new page]]')) throw new Error('Open tab missed the link update');
 await wait(() => document.querySelectorAll('#preview a.wikilink:not(.missing)').length >= 3);
+
+// Pasting a screenshot saves it under attachments/ and the preview shows it; missing and online images do not load.
+const pixel = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='), c => c.charCodeAt(0));
+const clip = new DataTransfer();
+clip.items.add(new File([pixel], 'image.png', { type: 'image/png' }));
+window.smokeEditor.moveToLine(1);
+document.querySelector('.cm-content').dispatchEvent(new ClipboardEvent('paste', { clipboardData: clip, bubbles: true, cancelable: true }));
+await wait(() => /!\[\]\(\.\.\/attachments\/Pasted%20image%20\d{8}-\d{6}\.png\)/.test(document.querySelector('.cm-content').textContent));
+const pasted = decodeURI(document.querySelector('.cm-content').textContent.match(/\.\.\/(attachments\/Pasted[^)]*\.png)/)[1]);
+if (!(await bridge.postMessage({ action: 'image', path: pasted })).startsWith('data:image/png;base64,')) throw new Error('Pasted image was not saved');
+await wait(() => { const shown = document.querySelector('#preview img.note-image'); return shown?.complete && shown.naturalWidth === 1; });
+window.smokeEditor.moveToLine(1);
+document.execCommand('insertText', false, '![gone](nowhere.png) ![web](https://example.com/x.png)\n');
+await wait(() => document.querySelectorAll('#preview .image-missing').length === 2);
+if (!document.querySelector('#preview').textContent.includes('online images are not loaded')) throw new Error('Online image was not blocked');
+let rejectedImage = false;
+try { await bridge.postMessage({ action: 'saveImage', data: btoa('not an image'), type: 'image/png' }); } catch { rejectedImage = true; }
+if (!rejectedImage) throw new Error('Invalid image bytes were saved');
 return true;

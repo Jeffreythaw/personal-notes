@@ -358,6 +358,48 @@ final class NotebookStore {
         try Data(text.utf8).write(to: url, options: .withoutOverwriting)
     }
 
+    static let imageTypes = [
+        "png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif",
+        "webp": "image/webp", "heic": "image/heic", "bmp": "image/bmp", "tif": "image/tiff", "tiff": "image/tiff",
+    ]
+    static let imageLimit = 20_000_000
+
+    /// A notebook image as a `data:` URL, so the preview can show it without loosening the page's CSP.
+    func imageDataURL(_ path: String) throws -> String {
+        let url = try noteURL(path)
+        guard let mime = Self.imageTypes[url.pathExtension.lowercased()] else { throw NoteError("Not a supported image.") }
+        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+        guard values.isRegularFile == true, url.path == url.resolvingSymlinksInPath().path else {
+            throw NoteError("Image not found: \(path)")
+        }
+        guard (values.fileSize ?? 0) <= Self.imageLimit else { throw NoteError("Images over 20 MB are not shown.") }
+        return "data:\(mime);base64," + (try Data(contentsOf: url)).base64EncodedString()
+    }
+
+    /// Saves pasted or dropped image bytes under `attachments/` and returns the new notebook path.
+    func saveImage(_ base64: String, type: String) throws -> String {
+        guard root != nil else { throw NoteError("Open a notebook first.") }
+        let ext = ["image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp",
+                   "image/heic": "heic", "image/bmp": "bmp", "image/tiff": "tiff"][type.lowercased()]
+        guard let ext, let data = Data(base64Encoded: base64), !data.isEmpty, data.count <= Self.imageLimit,
+              NSImage(data: data) != nil else {
+            throw NoteError("Only PNG, JPEG, GIF, WebP, HEIC, BMP or TIFF images up to 20 MB can be added.")
+        }
+        let stamp = DateFormatter()
+        stamp.locale = Locale(identifier: "en_US_POSIX")
+        stamp.dateFormat = "yyyyMMdd-HHmmss"
+        let base = "Pasted image " + stamp.string(from: Date())
+        for attempt in 1...100 {
+            let path = "attachments/" + base + (attempt == 1 ? "" : " \(attempt)") + "." + ext
+            let url = try noteURL(path)
+            if files.fileExists(atPath: url.path) { continue }
+            try files.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: url, options: .withoutOverwriting)
+            return path
+        }
+        throw NoteError("Could not choose a name for the image.")
+    }
+
     /// Every line that contains `[[` in the notebook's Markdown notes, for backlinks.
     /// Safe to call off the main thread.
     static func wikiLinkLines(in root: URL) throws -> [[String: Any]] {
@@ -1024,6 +1066,10 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
             case "createNote":
                 try store.createNote(string("path"), text: string("text"))
                 reply(NSNull(), nil)
+            case "image":
+                reply(try store.imageDataURL(string("path")), nil)
+            case "saveImage":
+                reply(try store.saveImage(string("data"), type: string("type")), nil)
             case "wikiLinks":
                 guard let root = store.root else { reply([], nil); return }
                 searchQueue.async {
@@ -1174,7 +1220,7 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
             FileHandle.standardError.write(Data("Smoke test failed: \(error)\n".utf8))
             exit(1)
         }
-        print("Smoke test passed: wiki links, backlinks, link autocomplete, rename link updates, assistant streaming and stop, split, comparison, appearance, notebook replacement and conflict, notebook management, Save As formats and encoding, draft recovery, session restore, version history, Burmese Python, JavaScript, C# and C++ explanations, Python Paste Preview, Burmese hook walkthrough, JSON tree, code preview, live IDE syntax and syntax picker, minimap navigation, pinned tab bar, contact and syntax colors, paragraph wrap, case conversion, export encoding, native menus, file opening, encodings, Save As, compact layout, sidebar and preview toggles, write before saving, cancel first save, multi-cursor, Burmese text, preview, shortcuts, autosave, folder notes, search, disk watching, and conflict protection")
+        print("Smoke test passed: wiki links, backlinks, link autocomplete, rename link updates, pasted images and image preview, assistant streaming and stop, split, comparison, appearance, notebook replacement and conflict, notebook management, Save As formats and encoding, draft recovery, session restore, version history, Burmese Python, JavaScript, C# and C++ explanations, Python Paste Preview, Burmese hook walkthrough, JSON tree, code preview, live IDE syntax and syntax picker, minimap navigation, pinned tab bar, contact and syntax colors, paragraph wrap, case conversion, export encoding, native menus, file opening, encodings, Save As, compact layout, sidebar and preview toggles, write before saving, cancel first save, multi-cursor, Burmese text, preview, shortcuts, autosave, folder notes, search, disk watching, and conflict protection")
         exit(0)
     }
 }
