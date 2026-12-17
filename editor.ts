@@ -777,11 +777,53 @@ async function manage(operation: string, path: string, target = "") {
     await snapshot();
     notebook = await native<Notebook>("list");
     renderNotebook();
-    const updated = relink.length ? await updateLinks(relink, path, target, oldFiles) : "";
+    const rebased = operation === "move" && isMarkdown(target) && parentOf(path) !== parentOf(target)
+      ? await rebaseMovedNote(path, target) : 0;
+    const updated = (relink.length ? await updateLinks(relink, path, target, oldFiles) : "")
+      + (rebased ? " · Fixed " + rebased + (rebased === 1 ? " relative link" : " relative links") : "");
     report((operation === "trash" ? "Moved to Trash" : target || path) + updated);
   } finally {
     switching = false;
     workspace.inert = false;
+  }
+}
+
+/** Rewrites `![](…)` and `[](…)` paths in `text` so they still reach the same files after the note moves. Code blocks are left alone. */
+function rebaseRelativeLinks(text: string, oldPath: string, newPath: string): { text: string; count: number } {
+  let count = 0, fence = "";
+  const link = /(!?\[[^\]\n]*\]\()(<[^>\n]+>|[^)\s]+)((?:\s+"[^"\n]*")?\))/g;
+  const lines = text.split("\n").map(line => {
+    const marker = line.match(/^\s*(`{3,}|~{3,})/)?.[1];
+    if (marker && (!fence || marker.startsWith(fence))) { fence = fence ? "" : marker; return line; }
+    if (fence) return line;
+    return line.replace(link, (whole: string, open: string, raw: string, close: string) => {
+      const bracketed = raw.startsWith("<");
+      const source = bracketed ? raw.slice(1, -1) : raw;
+      if (source.startsWith("/") || source.startsWith("#")) return whole;
+      const target = resolveAsset(bracketed ? encodeURI(source) : source, oldPath);
+      if (!target) return whole;
+      const moved = relativeTo(newPath, target);
+      if (moved === relativeTo(oldPath, target)) return whole;
+      const suffix = source.match(/[?#].*$/)?.[0] ?? "";
+      count++;
+      return open + (bracketed ? "<" + moved + suffix + ">" : encodeURI(moved) + suffix) + close;
+    });
+  });
+  return { text: lines.join("\n"), count };
+}
+
+async function rebaseMovedNote(oldPath: string, newPath: string): Promise<number> {
+  const note = tabs.get(newPath);
+  try {
+    const before = await native<string>("read", { path: newPath });
+    const { text, count } = rebaseRelativeLinks(before, oldPath, newPath);
+    if (!count) return 0;
+    await native("save", { path: newPath, expected: before, text });
+    if (note) replaceFromDisk(note, text);
+    return count;
+  } catch (error) {
+    problem(error);
+    return 0;
   }
 }
 

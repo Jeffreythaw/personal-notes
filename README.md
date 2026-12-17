@@ -65,6 +65,8 @@ Renaming or moving a Markdown note updates the links that point to it in every n
 
 Paste a screenshot with ⌘V, or drop image files onto a Markdown note, to add them. WE Notes saves each image in the notebook's `attachments` folder and inserts a link such as `![](attachments/Pasted%20image%2020261217-041800.png)`. The preview shows PNG, JPEG, GIF, WebP, HEIC, BMP and TIFF images up to 20 MB stored in the notebook, using paths relative to the note. To keep notes private, the preview does not load images from websites.
 
+Moving a note to another folder rewrites its relative image and Markdown links so they still reach the same files. Links inside code blocks are left unchanged.
+
 ## File formats
 
 Use **File → Open Files…** to open one or more files from any folder. Alongside Markdown and plain text, that includes CSV, TSV, JSON, YAML, TOML, INI, XML, HTML, CSS, JavaScript, TypeScript, Python, SQL, shell scripts, and common programming languages. Syntax highlighting follows the filename when a language is recognized. The editor supports UTF-8 and UTF-16 with a byte order mark and preserves the encoding of existing files. Use **File → Save with Encoding** to switch between UTF-8, UTF-8 with BOM, and UTF-16 LE or BE. Syntax colors apply to source files and Markdown code blocks with a language label. The editor highlights website addresses, email addresses, and phone numbers as you type. **Edit → Wrap Paragraph at 80 Columns** reflows prose around the cursor. **Edit → Convert Case** changes the selected text. PDF and Office documents require a document viewer.

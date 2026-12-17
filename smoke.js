@@ -613,4 +613,20 @@ if (!document.querySelector('#preview').textContent.includes('online images are 
 let rejectedImage = false;
 try { await bridge.postMessage({ action: 'saveImage', data: btoa('not an image'), type: 'image/png' }); } catch { rejectedImage = true; }
 if (!rejectedImage) throw new Error('Invalid image bytes were saved');
+
+// Moving a note to another folder keeps its relative image links pointing at the same files, except in code blocks.
+window.smokeEditor.moveToLine(1);
+document.execCommand('insertText', false, '```\n![](keep.png)\n```\n');
+await wait(() => document.querySelector('.cm-content').textContent.includes('![](keep.png)'));
+document.querySelector('[data-path="Links/Hub.md"]').nextElementSibling.click();
+document.querySelectorAll('#manage-actions button')[1].click();
+document.querySelector('#manage-folder').value = '';
+document.querySelector('#manage-confirm').click();
+await wait(() => document.querySelector('#status').textContent.includes('Fixed 2 relative links'));
+const movedHub = await bridge.postMessage({ action: 'read', path: 'Hub.md' });
+if (!/!\[\]\(attachments\/Pasted%20image%20\d{8}-\d{6}\.png\)/.test(movedHub) || !movedHub.includes('![gone](Links/nowhere.png)')
+  || !movedHub.includes('![web](https://example.com/x.png)') || !movedHub.includes('```\n![](keep.png)\n```')) {
+  throw new Error('Move did not rebase relative links: ' + movedHub);
+}
+await wait(() => { const shown = document.querySelector('#preview img.note-image'); return shown?.complete && shown.naturalWidth === 1; });
 return true;
