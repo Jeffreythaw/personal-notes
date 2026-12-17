@@ -1116,6 +1116,13 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
 
     private func saveNewNote(name: String, text: String, format: TextEncoding, reply: @escaping (Any?, String?) -> Void) {
         if let smokeFolder {
+            if text.hasPrefix("smoke-image-draft") {
+                let target = smokeFolder.appendingPathComponent("Notebook/Drafts/Image draft.md")
+                try? FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                do { reply(try store.saveNew(target, text: text, format: format, remember: false), nil) }
+                catch { reply(nil, error.localizedDescription) }
+                return
+            }
             smokeSaveRequests += 1
             let filename: String
             switch smokeSaveRequests {

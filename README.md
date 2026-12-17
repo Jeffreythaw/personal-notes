@@ -63,7 +63,7 @@ Renaming or moving a Markdown note updates the links that point to it in every n
 
 ## Images
 
-Paste a screenshot with ⌘V, or drop image files onto a Markdown note, to add them. WE Notes saves each image in the notebook's `attachments` folder and inserts a link such as `![](attachments/Pasted%20image%2020261217-041800.png)`. The preview shows PNG, JPEG, GIF, WebP, HEIC, BMP and TIFF images up to 20 MB stored in the notebook, using paths relative to the note. To keep notes private, the preview does not load images from websites.
+Paste a screenshot with ⌘V, or drop image files onto a Markdown note, to add them. WE Notes saves each image in the notebook's `attachments` folder and inserts a link such as `![](attachments/Pasted%20image%2020261217-041800.png)`. This works in an Untitled note too when a notebook is open; saving it into a folder later fixes the image paths. The preview shows PNG, JPEG, GIF, WebP, HEIC, BMP and TIFF images up to 20 MB stored in the notebook, using paths relative to the note. To keep notes private, the preview does not load images from websites.
 
 Moving a note to another folder rewrites its relative image and Markdown links so they still reach the same files. Links inside code blocks are left unchanged.
 

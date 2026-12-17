@@ -629,4 +629,18 @@ if (!/!\[\]\(attachments\/Pasted%20image%20\d{8}-\d{6}\.png\)/.test(movedHub) ||
   throw new Error('Move did not rebase relative links: ' + movedHub);
 }
 await wait(() => { const shown = document.querySelector('#preview img.note-image'); return shown?.complete && shown.naturalWidth === 1; });
+
+// An untitled note accepts pasted images and fixes their paths when first saved into a folder.
+newNote.click();
+await wait(() => document.querySelector('.tab.active button')?.textContent.startsWith('Untitled') && !document.querySelector('.cm-content').textContent.includes('Tail'));
+document.execCommand('insertText', false, 'smoke-image-draft\n');
+const draftClip = new DataTransfer();
+draftClip.items.add(new File([pixel], 'image.png', { type: 'image/png' }));
+document.querySelector('.cm-content').dispatchEvent(new ClipboardEvent('paste', { clipboardData: draftClip, bubbles: true, cancelable: true }));
+await wait(() => /!\[\]\(attachments\/Pasted%20image%20[^)]*\.png\)/.test(document.querySelector('.cm-content').textContent));
+await wait(() => { const shown = document.querySelector('#preview img.note-image'); return shown?.complete && shown.naturalWidth === 1; });
+key(document.querySelector('.cm-content'), 's');
+await wait(() => document.querySelector('#status').textContent.includes('Fixed 1 relative link'));
+if (!/!\[\]\(\.\.\/attachments\/Pasted%20image%20[^)]*\.png\)/.test(await bridge.postMessage({ action: 'read', path: 'Drafts/Image draft.md' }))) throw new Error('First save did not fix image path');
+await wait(() => { const shown = document.querySelector('#preview img.note-image'); return shown?.complete && shown.naturalWidth === 1; });
 return true;

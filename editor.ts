@@ -531,6 +531,7 @@ async function saveActiveNote(saveAs = false, encoding?: TextEncoding) {
   switching = true;
   workspace.inert = true;
   const text = noteText(note);
+  const oldBase = notebook ? note.path ?? UNSAVED_BASE : undefined;
   try {
     await note.saving?.catch(() => {});
     const mode = syntaxFor(note);
@@ -553,6 +554,11 @@ async function saveActiveNote(saveAs = false, encoding?: TextEncoding) {
     showNote(note);
     configureSyntax(note);
     report("Saved to disk");
+    if (oldBase && !oldBase.startsWith("file:") && !result.path.startsWith("file:") && isMarkdown(result.path)
+        && parentOf(oldBase) !== parentOf(result.path)) {
+      const fixed = await rebaseMovedNote(oldBase, result.path);
+      if (fixed) report("Saved to disk · Fixed " + fixed + (fixed === 1 ? " relative link" : " relative links"));
+    }
   } catch (error) {
     problem(error);
   } finally {
@@ -1208,7 +1214,8 @@ function loadImages(note: Note) {
       image.replaceWith(label);
     };
     if (/^data:image\//i.test(source)) { image.src = source; continue; }
-    const path = note.path && notebook && !note.path.startsWith("file:") ? resolveAsset(source, note.path) : undefined;
+    const base = imageBase(note);
+    const path = base ? resolveAsset(source, base) : undefined;
     if (!path) { missing(/^[a-z]+:|^\/\//i.test(source) ? "online images are not loaded" : "image not found"); continue; }
     let job = imageCache.get(path);
     if (!job) {
@@ -1218,6 +1225,14 @@ function loadImages(note: Note) {
     job.then(url => { image.src = url; }, () => missing("image not found"));
   }
 }
+
+/** Where a note's relative image paths start from; an unsaved note counts as being at the notebook root. */
+function imageBase(note: Note): string | undefined {
+  if (!notebook) return undefined;
+  if (note.path === null) return UNSAVED_BASE;
+  return note.path.startsWith("file:") ? undefined : note.path;
+}
+const UNSAVED_BASE = "Untitled.md";
 
 function imageFiles(data: DataTransfer | null): File[] {
   return [...(data?.files ?? [])].filter(file => IMAGE_TYPES.includes(file.type));
@@ -1235,15 +1250,18 @@ function base64(file: Blob): Promise<string> {
 /** Saves images into the notebook's attachments folder and inserts Markdown image links. */
 async function addImages(images: File[], editor: EditorView, position?: number) {
   const note = editor === view ? active : side;
-  if (!note?.path || !notebook?.files.includes(note.path) || !isMarkdown(note.path)) {
-    report("Save this Markdown note in the notebook to add images");
+  if (!note) return;
+  if (!notebook) { report("Open a notebook folder first to add images"); return; }
+  if (!isMarkdown(note.path) || (note.path !== null && !notebook.files.includes(note.path)) || (note.path === null && syntaxFor(note) !== "Markdown")) {
+    report("Images can be added to Markdown notes in the notebook");
     return;
   }
+  const base = imageBase(note)!;
   const links: string[] = [];
   for (const image of images) {
     if (image.size > 20_000_000) { report("Images over 20 MB are not added"); continue; }
     const path = await native<string>("saveImage", { data: await base64(image), type: image.type });
-    links.push(`![](${encodeURI(relativeTo(note.path, path))})`);
+    links.push(`![](${encodeURI(relativeTo(base, path))})`);
   }
   if (!links.length) return;
   if ((editor === view ? active : side) !== note) { report("Image saved in attachments"); return; }
