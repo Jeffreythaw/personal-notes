@@ -20,7 +20,7 @@ import {
 import { contactHighlights, convertCase, highlightStyle, titleCase, wrapParagraph } from "./editor-tools";
 
 type TextEncoding = "utf8" | "utf8-bom" | "utf16-le" | "utf16-be";
-type Notebook = { name: string; files: string[]; folders: string[]; sidebar: { pins?: string[]; recent?: string[] } };
+type Notebook = { name: string; files: string[]; folders: string[]; sidebar: { pins?: string[]; recent?: string[] }; open?: string };
 type SearchMatch = { path: string; snippet: string };
 type OpenedFile = { path: string; text: string };
 type SyntaxMode = "Markdown" | "Plain Text" | LanguageDescription;
@@ -1030,7 +1030,8 @@ async function chooseNotebook() {
     switching = false;
     workspace.inert = false;
   }
-  if (!active && selected.files[0]) await openNote(selected.files[0]);
+  const first = selected.open ?? (!active ? selected.files[0] : undefined);
+  if (first) await openNote(first);
   return true;
 }
 

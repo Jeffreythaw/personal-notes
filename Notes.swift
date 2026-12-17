@@ -885,12 +885,14 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
             }
             let panel = NSOpenPanel()
             panel.title = "Open Notebook Folder"
+            panel.message = "Choose the folder that holds your notes. Choosing a note opens the folder it is in."
+            panel.prompt = "Open Notebook"
             panel.canChooseDirectories = true
-            panel.canChooseFiles = false
+            panel.canChooseFiles = true
             panel.canCreateDirectories = true
             panel.beginSheetModal(for: window) { response in
-                guard response == .OK, let folder = panel.url else { reply(NSNull(), nil); return }
-                do { reply(try self.store.choose(folder), nil) }
+                guard response == .OK, let picked = panel.url else { reply(NSNull(), nil); return }
+                do { reply(try self.openNotebook(picked), nil) }
                 catch { reply(nil, error.localizedDescription) }
             }
             return
@@ -1112,6 +1114,17 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
         panel.beginSheetModal(for: window) { response in
             load(response == .OK ? panel.urls : [])
         }
+    }
+
+    /// Opens a folder as the notebook; for a file, opens its folder and names the file to show.
+    private func openNotebook(_ picked: URL) throws -> [String: Any] {
+        let isFolder = (try? picked.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+        var info = try store.choose(isFolder ? picked : picked.deletingLastPathComponent())
+        if !isFolder, let files = info["files"] as? [String] {
+            let name = picked.resolvingSymlinksInPath().lastPathComponent
+            if files.contains(name) { info["open"] = name }
+        }
+        return info
     }
 
     private func saveNewNote(name: String, text: String, format: TextEncoding, reply: @escaping (Any?, String?) -> Void) {
