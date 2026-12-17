@@ -584,4 +584,15 @@ await wait(() => document.querySelector('.tab.active button')?.textContent === '
 window.smokeEditor.moveToLine(6);
 document.execCommand('insertText', false, '[[Sam');
 await wait(() => { const suggested = window.smokeEditor.linkCompletions(); return suggested.includes('Sample') && suggested.includes('Links/Hub'); });
+
+// Renaming a note updates the links that point to it, including unsaved open tabs.
+document.querySelector('[data-path="Brand New.md"]').nextElementSibling.click();
+document.querySelector('#manage-actions button').click();
+document.querySelector('#manage-name').value = 'Fresh Page.md';
+document.querySelector('#manage-confirm').click();
+await wait(() => document.querySelector('#status').textContent.includes('Updated 1 link in 1 note'));
+const hub = await bridge.postMessage({ action: 'read', path: 'Links/Hub.md' });
+if (!hub.includes('See [[Sample]] and [[Fresh Page|a new page]].') || !hub.includes('[[Sam') || !hub.includes('[[Hub#Tail]]')) throw new Error('Rename did not update links: ' + hub);
+if (!document.querySelector('.cm-content').textContent.includes('[[Fresh Page|a new page]]')) throw new Error('Open tab missed the link update');
+await wait(() => document.querySelectorAll('#preview a.wikilink:not(.missing)').length >= 3);
 return true;

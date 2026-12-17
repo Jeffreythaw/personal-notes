@@ -136,3 +136,24 @@ export function wikiLinkCompletions(files: () => string[]) {
     };
   };
 }
+
+/**
+ * Rewrites links in `text` (a note at `from`, now at `newFrom`) that pointed to
+ * `oldPath` so they point to `newPath`, keeping any `#heading` and `|label`.
+ */
+export function retargetWikiLinks(
+  text: string,
+  link: { from: string; newFrom: string; oldPath: string; newPath: string; oldFiles: string[]; newFiles: string[] },
+): { text: string; count: number } {
+  const stem = noteStem(link.newPath);
+  const name = stem.split("/").at(-1)!;
+  const target = resolveWikiLink(name, link.newFiles, link.newFrom) === link.newPath ? name : stem;
+  let count = 0;
+  const result = text.replace(new RegExp(LINK_SOURCE, "g"), (whole: string, raw: string) => {
+    if (!raw.trim() || resolveWikiLink(raw.trim(), link.oldFiles, link.from) !== link.oldPath) return whole;
+    if (resolveWikiLink(raw.trim(), link.newFiles, link.newFrom) === link.newPath) return whole;
+    count++;
+    return "[[" + target + whole.slice(2 + raw.length);
+  });
+  return { text: result, count };
+}

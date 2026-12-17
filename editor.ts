@@ -15,7 +15,7 @@ import { jsonPreview, sourcePreview } from "./code-preview";
 import { explainSessionStart } from "./hook-explanation";
 import { Minimap } from "./minimap";
 import {
-  newNotePath, noteStem, parseWikiLinks, resolveWikiLink, wikiLinkAt, wikiLinkCompletions, wikiLinkHighlights, wikiLinkPlugin,
+  newNotePath, noteStem, parseWikiLinks, resolveWikiLink, retargetWikiLinks, wikiLinkAt, wikiLinkCompletions, wikiLinkHighlights, wikiLinkPlugin,
 } from "./wiki-links";
 import { contactHighlights, convertCase, highlightStyle, titleCase, wrapParagraph } from "./editor-tools";
 
@@ -738,6 +738,8 @@ async function manage(operation: string, path: string, target = "") {
   workspace.inert = true;
   try {
     if (note && modifying) await save(note);
+    const relink = operation === "move" && isMarkdown(path) && isMarkdown(target) ? await linksTo(path) : [];
+    const oldFiles = notebook.files;
     await native("manage", { operation, path, target, ...(note && modifying ? { expected: note.saved } : {}) });
     if (note && operation === "move") {
       tabs.delete(path);
@@ -755,11 +757,51 @@ async function manage(operation: string, path: string, target = "") {
     await snapshot();
     notebook = await native<Notebook>("list");
     renderNotebook();
-    report(operation === "trash" ? "Moved to Trash" : target || path);
+    const updated = relink.length ? await updateLinks(relink, path, target, oldFiles) : "";
+    report((operation === "trash" ? "Moved to Trash" : target || path) + updated);
   } finally {
     switching = false;
     workspace.inert = false;
   }
+}
+
+/** Notes whose links point to `path`, saving open tabs first so the disk scan is current. */
+async function linksTo(path: string): Promise<string[]> {
+  for (const open of tabs.values()) {
+    if (open.path !== null && isMarkdown(open.path) && noteText(open) !== open.savedEditorText) await save(open);
+  }
+  linkIndex = undefined;
+  const files = notebook?.files ?? [];
+  const lines = await native<LinkLine[]>("wikiLinks");
+  return [...new Set(lines
+    .filter(line => parseWikiLinks(line.text).some(link => resolveWikiLink(link.target, files, line.path) === path))
+    .map(line => line.path))];
+}
+
+/** Points links in `sources` at the note's new path; returns a status suffix. */
+async function updateLinks(sources: string[], oldPath: string, newPath: string, oldFiles: string[]): Promise<string> {
+  const newFiles = notebook?.files ?? [];
+  let links = 0, notes = 0;
+  const failed: string[] = [];
+  for (const from of sources) {
+    const newFrom = from === oldPath ? newPath : from;
+    const note = tabs.get(newFrom);
+    try {
+      if (note && (note.saving || noteText(note) !== note.savedEditorText)) throw new Error("unsaved");
+      const before = await native<string>("read", { path: newFrom });
+      const { text, count } = retargetWikiLinks(before, { from, newFrom, oldPath, newPath, oldFiles, newFiles });
+      if (!count) continue;
+      await native("save", { path: newFrom, expected: before, text });
+      if (note) replaceFromDisk(note, text);
+      links += count;
+      notes++;
+    } catch { failed.push(newFrom); }
+  }
+  linkIndex = undefined;
+  refreshBacklinks();
+  if (!links && !failed.length) return "";
+  return " · Updated " + links + (links === 1 ? " link" : " links") + " in " + notes + (notes === 1 ? " note" : " notes")
+    + (failed.length ? " · Skipped: " + failed.join(", ") : "");
 }
 
 function fileActions(path: string, initial = "", folder = "") {

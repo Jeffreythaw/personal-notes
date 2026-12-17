@@ -59,6 +59,8 @@ Write `[[Note name]]` to link to another note in the notebook. Typing `[[` sugge
 
 The footer shows how many notes link to the current note. Click it, or press ⌘⇧B, to open one of them at the linking line. The same list appears under the preview as **Linked from**.
 
+Renaming or moving a Markdown note updates the links that point to it in every note, keeping any `#Heading` and `|shown text`. A link keeps the short name when it is unique and uses the folder path otherwise. The status bar says how many links changed. Earlier text stays in Version History.
+
 ## File formats
 
 Use **File → Open Files…** to open one or more files from any folder. Alongside Markdown and plain text, that includes CSV, TSV, JSON, YAML, TOML, INI, XML, HTML, CSS, JavaScript, TypeScript, Python, SQL, shell scripts, and common programming languages. Syntax highlighting follows the filename when a language is recognized. The editor supports UTF-8 and UTF-16 with a byte order mark and preserves the encoding of existing files. Use **File → Save with Encoding** to switch between UTF-8, UTF-8 with BOM, and UTF-16 LE or BE. Syntax colors apply to source files and Markdown code blocks with a language label. The editor highlights website addresses, email addresses, and phone numbers as you type. **Edit → Wrap Paragraph at 80 Columns** reflows prose around the cursor. **Edit → Convert Case** changes the selected text. PDF and Office documents require a document viewer.
