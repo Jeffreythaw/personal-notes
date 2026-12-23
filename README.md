@@ -50,10 +50,15 @@ Choose **View → Show Minimap** to display a compact map of the note on the rig
 | ⌘&#92; | Toggle Notebook Sidebar |
 | ⌘⇧V | Toggle Preview |
 | ⌘⇧B | Show notes that link to the current note |
+| ⌘+ / ⌘− / ⌘0 | Bigger, smaller or default text size |
 | ⌘-click a `[[link]]` | Open the linked note |
 | ⌘S | Save |
 | ⌘⇧S | Save As |
 | ⌘W | Close Tab |
+
+## Tasks, headings and word count
+
+`- [ ] item` and `- [x] item` show as checkboxes in Preview. Clicking one updates the note. **View → Go to Heading…**, also in the Command Palette, jumps to a heading in the current Markdown note. The footer counts Burmese words as well as space-separated ones.
 
 ## Links between notes
 

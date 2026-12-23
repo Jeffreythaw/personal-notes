@@ -11,6 +11,7 @@ import { Compartment, EditorState, Prec } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import { languages } from "@codemirror/language-data";
 import MarkdownIt from "markdown-it";
+import { headings, TASK_MARK, taskListPlugin } from "./markdown-notes";
 import { jsonPreview, sourcePreview } from "./code-preview";
 import { explainSessionStart } from "./hook-explanation";
 import { Minimap } from "./minimap";
@@ -44,7 +45,7 @@ type Note = {
   missing?: boolean;
 };
 type Choice = { label: string; hint?: string; run: () => void };
-type PickerMode = "backlinks" | "history" | "files" | "commands" | "contents" | "reload" | "syntax";
+type PickerMode = "backlinks" | "history" | "files" | "commands" | "contents" | "reload" | "syntax" | "outline";
 
 declare global {
   interface Window {
@@ -109,6 +110,7 @@ const javascriptSyntax = LanguageDescription.matchLanguageName(languages, "JavaS
 const typescriptSyntax = LanguageDescription.matchLanguageName(languages, "TypeScript", false);
 const renderer = new MarkdownIt({ html: false });
 renderer.use(wikiLinkPlugin, (target: string) => notebook ? resolveWikiLink(target, notebook.files, active?.path) : undefined);
+renderer.use(taskListPlugin);
 renderer.renderer.rules.image = (tokens, index) => {
   const escape = renderer.utils.escapeHtml;
   const alt = tokens[index].content;
@@ -365,12 +367,28 @@ function toggleWrap() {
   }
 }
 
+const segmenter = new Intl.Segmenter("my", { granularity: "word" });
 let counted: EditorState["doc"] | undefined;
+let countedNote: Note | undefined;
+let countTimer: number | undefined;
+function showCounts() {
+  if (!counted) {
+    element("counts").textContent = "";
+    return;
+  }
+  const text = counted.toString();
+  let words = 0;
+  for (const part of segmenter.segment(text)) if (part.isWordLike) words++;
+  element("counts").textContent = words + " words · " + [...text].length + " chars";
+}
+
 function showPosition() {
   if (counted !== active?.state.doc) {
     counted = active?.state.doc;
-    const text = counted?.toString() ?? "";
-    element("counts").textContent = counted ? (text.match(/\S+/g)?.length ?? 0) + " words · " + [...text].length + " chars" : "";
+    window.clearTimeout(countTimer);
+    if (countedNote === active) countTimer = window.setTimeout(showCounts, 300);
+    else showCounts();
+    countedNote = active;
   }
   if (!active) {
     position.textContent = "";
@@ -385,6 +403,20 @@ function showPosition() {
     : `Ln ${line.number}, Col ${column}`;
 }
 
+let previewedDoc: EditorState["doc"] | undefined;
+
+/** Flips the `[ ]` marker behind a preview checkbox. */
+function toggleTask(number: number) {
+  // A preview that lags behind the editor could point at the wrong line, so redraw it instead.
+  if (!active || view.state.doc !== previewedDoc) return schedulePreview(true);
+  const line = view.state.doc.line(number);
+  const match = TASK_MARK.exec(line.text);
+  if (!match) return;
+  const from = line.from + match[1].length;
+  view.dispatch({ changes: { from, to: from + 1, insert: match[2] === " " ? "x" : " " }, userEvent: "input" });
+  schedulePreview(true);
+}
+
 function schedulePreview(immediate = false) {
   window.clearTimeout(previewTimer);
   if (!active || previewPane.hidden) return;
@@ -397,6 +429,7 @@ function schedulePreview(immediate = false) {
     previewSource.setAttribute("aria-pressed", String(isJSON && Boolean(note.previewSource)));
     previewLabel.textContent = isJSON ? "JSON Preview" : typeof mode === "object" ? mode.name + " Preview" : "Preview";
     if (mode === undefined || mode === "Markdown") {
+      previewedDoc = note.state.doc;
       preview.innerHTML = renderer.render(note.state.doc.toString());
       loadImages(note);
     } else if (isJSON && !note.previewSource && note.state.doc.length <= 150_000) {
@@ -1387,6 +1420,13 @@ async function followWikiLink(target: string, heading?: string) {
 }
 
 preview.addEventListener("click", event => {
+  const box = (event.target as Element).closest?.<HTMLInputElement>("input.task");
+  if (box) {
+    event.preventDefault();
+    // The browser restores the old checked state after this handler, so redraw on the next turn.
+    window.setTimeout(() => toggleTask(Number(box.dataset.line)));
+    return;
+  }
   const link = (event.target as Element).closest?.<HTMLAnchorElement>("a.wikilink");
   if (!link) return;
   event.preventDefault();
@@ -1415,6 +1455,10 @@ const commands: Choice[] = [
   { label: "Save Note", hint: "⌘S", run: () => { void saveActiveNote(); } },
   { label: "Save As", hint: "⌘⇧S", run: () => { void saveActiveNote(true); } },
   { label: "Choose Syntax…", run: () => showPicker("syntax") },
+  { label: "Go to Heading…", run: () => showPicker("outline") },
+  { label: "Bigger Text", hint: "⌘+", run: () => zoom(1) },
+  { label: "Smaller Text", hint: "⌘−", run: () => zoom(-1) },
+  { label: "Actual Text Size", hint: "⌘0", run: () => zoom(0) },
   { label: "Show Backlinks", hint: "⌘⇧B", run: () => showPicker("backlinks") },
   { label: "Toggle Word Wrap", run: toggleWrap },
   { label: "Wrap Paragraph at 80 Columns", run: () => { if (active) wrapCurrentParagraph(); } },
@@ -1498,13 +1542,13 @@ function updatePicker() {
   }
   const options = mode === "backlinks" ? backlinks.map(line => ({
     label: noteStem(line.path), hint: line.text.trim().slice(0, 90), run: () => { void openAtLine(line.path, line.line); },
-  })) : mode === "history" ? historyChoices : mode === "commands" ? commands : mode === "syntax" ? syntaxChoices() : (notebook?.files ?? []).map(path => ({
+  })) : mode === "history" ? historyChoices : mode === "commands" ? commands : mode === "syntax" ? syntaxChoices() : mode === "outline" ? outlineChoices() : (notebook?.files ?? []).map(path => ({
     label: path, run: () => { void openNote(path); },
   }));
   const results = options.map(option => ({ option, score: fuzzyScore(option.label, input) }))
     .filter(result => Number.isFinite(result.score))
     .sort((left, right) => left.score - right.score)
-    .slice(0, 80)
+    .slice(0, mode === "outline" ? undefined : 80)
     .map(result => result.option);
   renderChoices(results);
   pickerHelp.textContent = results.length ? "↑ ↓ to move · Return to select" : "No matches";
@@ -1525,16 +1569,27 @@ function syntaxChoices(): Choice[] {
   }));
 }
 
+function outlineChoices(): Choice[] {
+  if (!active || (active.appliedSyntax !== undefined && active.appliedSyntax !== "Markdown")) return [];
+  return headings(renderer, view.state.doc.toString()).map(({ level, text, line }) => ({
+    label: "\u2003".repeat(level - 1) + text, run: () => goToLine(view, line),
+  }));
+}
+
 function showPicker(nextMode: PickerMode) {
-  if (switching || (nextMode === "syntax" || nextMode === "history" ? !active : !notebook && nextMode !== "commands")) return;
+  if (switching || (["syntax", "history", "outline"].includes(nextMode) ? !active : !notebook && nextMode !== "commands")) return;
   if (nextMode === "backlinks" && !backlinks.length) {
     report(active?.path ? `No notes link to ${noteStem(active.path)} yet` : "Open a note to see its backlinks");
+    return;
+  }
+  if (nextMode === "outline" && !outlineChoices().length) {
+    report("This note has no headings");
     return;
   }
   mode = nextMode;
   pickerLabel.textContent = {
     backlinks: "Backlinks · Notes that link here", history: "Version History · Open as a new draft", files: "Quick Open", commands: "Command Palette", contents: "Search All Notes",
-    reload: "Reload Note from Disk", syntax: "Choose Syntax",
+    reload: "Reload Note from Disk", syntax: "Choose Syntax", outline: "Go to Heading",
   }[mode];
   createButton.hidden = mode !== "reload";
   createButton.disabled = false;
@@ -1717,6 +1772,11 @@ function appearance(persist = false) {
   if (persist) void native("appearance", {options:Object.fromEntries(prefs.map(key => [key,field(key).value]))}).catch(problem);
 }
 for (const key of prefs) field(key).onchange = () => appearance(true);
+
+function zoom(step: number) {
+  field("size").value = String(step ? Number(field("size").value) + step : 13);
+  appearance(true);
+}
 
 const batch = element<HTMLDialogElement>("batch");
 const batchStatus = element("batch-status");
@@ -1988,6 +2048,8 @@ const menuCommands: Record<string, () => void> = {
   settings: () => element<HTMLDialogElement>("settings").showModal(),
   split: toggleSplit, compare: compareTabs,
   backlinks: () => showPicker("backlinks"),
+  outline: () => showPicker("outline"),
+  zoomIn: () => zoom(1), zoomOut: () => zoom(-1), zoomReset: () => zoom(0),
   fold: () => foldAll(focusedEditor()), unfold: () => unfoldAll(focusedEditor()),
   batch: () => { if (notebook) { resetPlan(); batch.showModal(); } else report("Open a notebook first."); },
   pdf: () => { void exportNote("pdf"); },

@@ -741,6 +741,15 @@ final class NotesApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSOpenS
         command(viewMenu, "Choose Syntax…", "syntax")
         command(viewMenu, "Show Backlinks…", "backlinks", "b", modifiers: [.command, .shift])
         command(viewMenu, "Toggle Word Wrap", "wrap")
+        command(viewMenu, "Go to Heading…", "outline")
+        viewMenu.addItem(.separator())
+        command(viewMenu, "Bigger Text", "zoomIn", "+")
+        // ⌘= is the same key without Shift.
+        command(viewMenu, "Bigger Text", "zoomIn", "=")
+        viewMenu.items.last?.isHidden = true
+        viewMenu.items.last?.allowsKeyEquivalentWhenHidden = true
+        command(viewMenu, "Smaller Text", "zoomOut", "-")
+        command(viewMenu, "Actual Text Size", "zoomReset", "0")
         viewMenu.addItem(.separator())
         viewMenu.addItem(withTitle: "Toggle Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
         viewMenu.items.last?.keyEquivalentModifierMask = [.command, .control]
